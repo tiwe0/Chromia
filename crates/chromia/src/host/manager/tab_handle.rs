@@ -3,15 +3,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::host::manager::tab_handle_cdp::TabCdpCmd;
 use crate::host::manager::tab_worker_locator::TabLocatorCmd;
-use crate::host::manager::types::TabInfo;
-use crate::host::{HostError, PageSnapshot};
+use crate::host::manager::types::{NavigateOptions, TabInfo};
+use crate::host::thread::PageThread;
+use crate::host::{Contents, HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_extract::{ExtractResult, ExtractSpec};
@@ -22,7 +22,6 @@ use crate::page_interact::{
     ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult, WaitForOptions,
     WaitForResult,
 };
-use crate::page_spa::SpaWaitOptions;
 use crate::tab_context::TabInbox;
 
 /// Shared shutdown & cancellation coordination state between a [`TabHandle`]
@@ -78,9 +77,7 @@ pub(super) struct TabMetaSnapshot {
 pub(super) enum TabCmd {
     Navigate {
         url: String,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
         reply: Option<oneshot::Sender<Result<PageSnapshot, HostError>>>,
     },
     LoadBlank {
@@ -225,7 +222,7 @@ pub struct TabHandle {
     pub(super) inbox: Arc<TabInbox>,
     pub(super) tx: mpsc::UnboundedSender<TabCmd>,
     pub(super) shutdown: Arc<ShutdownChannel>,
-    pub(super) thread: Mutex<Option<JoinHandle<()>>>,
+    pub(super) thread: Mutex<Option<PageThread>>,
 }
 
 impl std::fmt::Debug for TabHandle {
@@ -280,30 +277,18 @@ impl TabHandle {
         }
     }
 
-    /// Navigate this tab to `url` with optional wall-clock `timeout` and
-    /// optional post-navigation [`SpaWaitOptions`].
+    /// Navigate this tab to `url`.
     pub async fn navigate_with_options(
         &self,
         url: &str,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
     ) -> Result<PageSnapshot, HostError> {
-        if timeout == Some(Duration::ZERO) {
-            return Err(HostError::InvalidConfig(
-                "navigation timeout must be greater than zero".into(),
-            ));
-        }
-        if let Some(ref opts) = wait {
-            validate_spa_wait_options(opts)?;
-        }
+        options.validate()?;
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(TabCmd::Navigate {
                 url: url.to_string(),
-                max_iter,
-                timeout,
-                wait,
+                options,
                 reply: Some(reply),
             })
             .map_err(|_| HostError::Disconnected)?;
@@ -327,9 +312,12 @@ impl TabHandle {
     pub(super) fn enqueue_background_navigate(&self, url: String, max_iter: u8) {
         let _ = self.tx.send(TabCmd::Navigate {
             url,
-            max_iter,
-            timeout: Some(Duration::from_secs(30)),
-            wait: None,
+            options: NavigateOptions {
+                max_iterations: max_iter,
+                timeout: Some(Duration::from_secs(30)),
+                wait: None,
+                contents: Contents::NONE,
+            },
             reply: None,
         });
     }
@@ -347,9 +335,8 @@ impl TabHandle {
     /// Evaluate JavaScript against this tab's live page with optional Promise
     /// awaiting and optional wall-clock `timeout`.
     ///
-    /// When `await_promise` is `true` and `timeout` is `None`, defaults to
-    /// [`crate::DEFAULT_EVAL_TIMEOUT`] (30 s). Rejects `Some(Duration::ZERO)`
-    /// with [`HostError::InvalidConfig`].
+    /// Without a `timeout`, the limit is [`crate::DEFAULT_EVAL_TIMEOUT`] (30 s).
+    /// Rejects `Some(Duration::ZERO)` with [`HostError::InvalidConfig`].
     pub async fn evaluate_with_options(
         &self,
         js: &str,
@@ -721,14 +708,9 @@ impl TabHandle {
     /// thread asynchronously without blocking a Tokio worker thread.
     pub(super) async fn shutdown_and_join(&self) {
         self.signal_shutdown();
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
     }
 }
@@ -736,38 +718,9 @@ impl TabHandle {
 impl Drop for TabHandle {
     fn drop(&mut self) {
         self.signal_shutdown();
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = handle.join();
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            thread.join_in_background();
         }
     }
-}
-
-pub(super) fn validate_spa_wait_options(opts: &SpaWaitOptions) -> Result<(), HostError> {
-    if opts
-        .wait_for_selector
-        .as_deref()
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err(HostError::InvalidConfig(
-            "wait_for_selector must not be empty".into(),
-        ));
-    }
-    if opts
-        .wait_for_function
-        .as_deref()
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err(HostError::InvalidConfig(
-            "wait_for_function must not be empty".into(),
-        ));
-    }
-    if opts.wait_for_network_idle_ms == Some(0) {
-        return Err(HostError::InvalidConfig(
-            "wait_for_network_idle_ms must be greater than zero".into(),
-        ));
-    }
-    Ok(())
 }

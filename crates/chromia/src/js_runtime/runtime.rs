@@ -1,3 +1,6 @@
+pub use super::heap::{
+    DEFAULT_HEAP_INITIAL_MB, DEFAULT_HEAP_MAX_MB, resolve_heap_limits_with_lookup,
+};
 use crate::dom::Dom;
 use crate::js_runtime::extensions::audio_ext::audio_extension;
 use crate::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
@@ -9,13 +12,17 @@ use crate::js_runtime::extensions::input_ext::input_extension;
 use crate::js_runtime::extensions::layout_ext::layout_extension;
 use crate::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use crate::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
-use crate::js_runtime::extensions::sse_ext::{SseState, sse_extension};
 use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
-use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
+use crate::js_runtime::extensions::websocket_ext::websocket_extension;
 use crate::js_runtime::extensions::worker_ext::worker_extension;
+use crate::js_runtime::heap;
+use crate::js_runtime::module_document::ModuleDocument;
+use crate::js_runtime::module_loader::BrowserModuleLoader;
+use crate::js_runtime::snapshot::startup_snapshot;
 use crate::js_runtime::state::DomState;
+use crate::js_runtime::uncaught;
+use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
 use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
 
@@ -85,7 +92,10 @@ pub struct BrowserRuntimeOptions {
     /// installed as the thread-local JS `fetch()` / `document.cookie` client instead
     /// of creating a fresh `HttpClient::new(profile)` that would lose cookies/proxy.
     pub http_client: Option<crate::net::HttpClient>,
-    /// Optional V8 snapshot to speed up startup.
+    /// V8 snapshot to start from, by default the one of the engine (see
+    /// [`get_snapshot`](crate::js_runtime::snapshot::get_snapshot)). All isolates
+    /// that live at the same time need the same one, those of workers included,
+    /// and these always take the default.
     pub startup_snapshot: Option<&'static [u8]>,
     /// Whether the document satisfies cross-origin isolation requirements
     /// (COOP=same-origin AND COEP=require-corp|credentialless). Drives
@@ -108,76 +118,6 @@ pub struct BrowserRuntimeOptions {
     /// this runtime to a shared `BrowserContext` (`localStorage`, `IndexedDB`,
     /// `BroadcastChannel`, `window.open`/`opener`/`WindowProxy`).
     pub tab_binding: Option<crate::tab_context::TabContextBinding>,
-}
-
-/// Create a deno_core JsRuntime configured with browser extensions.
-///
-/// **Backward-compatibility shim.** Prefer [`create_runtime_with_signals`]
-/// in new code — it also returns the per-runtime [`NavSignal`] so the
-/// event loop can short-circuit when JS sets `__pendingNavigation`
-/// (some sites expect a navigation to begin within a few seconds).
-/// Keeps this fn for existing callers
-/// that don't need the signal.
-/// Default V8 heap ceiling, in MiB. Overridable via
-/// `CHROMIA_HEAP_MAX_MB`.
-pub const DEFAULT_HEAP_MAX_MB: usize = 4096;
-
-/// Default initial V8 heap reservation, in MiB. Overridable via
-/// `CHROMIA_HEAP_INITIAL_MB`.
-///
-/// Not 256 MB: that caused early-growth GC pauses on fingerprint-heavy sites,
-/// where a heavy probe allocates well past 256 MB in a single pass and V8 spent
-/// time compacting old space before growing the heap. 1 GB skips those early
-/// compactions.
-pub const DEFAULT_HEAP_INITIAL_MB: usize = 1024;
-
-/// Resolve `(initial, max)` V8 heap limits in bytes.
-///
-/// Both are environment-tunable, which matters because the right ceiling is a
-/// property of the deployment, not of the engine: a 512 MB container and a
-/// 64 GB scraping host want very different numbers, and the previous
-/// hard-coded 4 GB silently over-committed the former.
-///
-/// - `CHROMIA_HEAP_MAX_MB` — ceiling, default
-///   [`DEFAULT_HEAP_MAX_MB`] (4 GB).
-/// - `CHROMIA_HEAP_INITIAL_MB` — initial reservation, default
-///   [`DEFAULT_HEAP_INITIAL_MB`] (1 GB).
-///
-/// Unparseable or zero values fall back to the defaults rather than failing:
-/// a typo in an env var should not take down a scrape. An initial larger than
-/// the max is clamped down to the max, since V8 treats that combination as a
-/// hard error.
-/// Resolve `(initial, max)` V8 heap limits in bytes using an injected
-/// environment lookup closure (pure and race-free for tests).
-pub fn resolve_heap_limits_with_lookup(lookup: impl Fn(&str) -> Option<String>) -> (usize, usize) {
-    let mb_from_env = |key: &str, default_mb: usize| -> usize {
-        match lookup(key) {
-            Some(raw) => match raw.trim().parse::<usize>() {
-                Ok(mb) if mb > 0 => mb,
-                _ => {
-                    tracing::warn!(
-                        env = key,
-                        value = %raw,
-                        default_mb,
-                        "ignoring unparseable/zero heap limit; using default"
-                    );
-                    default_mb
-                }
-            },
-            None => default_mb,
-        }
-    };
-
-    let max_mb = mb_from_env("CHROMIA_HEAP_MAX_MB", DEFAULT_HEAP_MAX_MB);
-    let initial_mb = mb_from_env("CHROMIA_HEAP_INITIAL_MB", DEFAULT_HEAP_INITIAL_MB);
-    let initial_mb = initial_mb.min(max_mb);
-
-    const MIB: usize = 1024 * 1024;
-    (initial_mb * MIB, max_mb * MIB)
-}
-
-pub(crate) fn heap_limits() -> (usize, usize) {
-    resolve_heap_limits_with_lookup(|k| std::env::var(k).ok())
 }
 
 /// Guarantee a tokio runtime is entered for the duration of `JsRuntime`
@@ -226,6 +166,37 @@ pub fn ensure_tokio_context() -> Option<tokio::runtime::EnterGuard<'static>> {
     Some(rt.enter())
 }
 
+/// The extensions of every runtime.
+///
+/// A snapshot refers to native functions by their position in this list, so
+/// pages, workers and the snapshot itself need the same one.
+pub(crate) fn extensions() -> Vec<deno_core::Extension> {
+    vec![
+        console_extension::init(),
+        crypto_extension::init(),
+        dom_extension::init(),
+        stealth_extension::init(),
+        fetch_extension::init(),
+        canvas_extension::init(),
+        layout_extension::init(),
+        websocket_extension::init(),
+        webgl_extension::init(),
+        input_extension::init(),
+        worker_extension::init(),
+        audio_extension::init(),
+        perf_extension::init(),
+        nav_extension::init(),
+    ]
+}
+
+/// Create a deno_core JsRuntime configured with browser extensions.
+///
+/// **Backward-compatibility shim.** Prefer [`create_runtime_with_signals`]
+/// in new code — it also returns the per-runtime [`NavSignal`] so the
+/// event loop can short-circuit when JS sets `__pendingNavigation`
+/// (some sites expect a navigation to begin within a few seconds).
+/// Keeps this fn for existing callers
+/// that don't need the signal.
 pub fn create_runtime(dom: Dom, options: BrowserRuntimeOptions) -> JsRuntime {
     create_runtime_with_signals(dom, options).0
 }
@@ -237,9 +208,8 @@ pub fn create_runtime_with_signals(
     dom: Dom,
     options: BrowserRuntimeOptions,
 ) -> (JsRuntime, NavSignal) {
-    let import_map_handle = crate::js_runtime::module_loader::ImportMapHandle::from_dom(
-        crate::script_runner::find_import_maps(&dom),
-    );
+    let module_document = ModuleDocument::default();
+    module_document.enter(&dom, options.base_url.as_ref().map(url::Url::as_str));
     let mut state = DomState::new(dom);
     state.stylesheets = options.stylesheets;
     if let Some(storage) = options.storage {
@@ -248,44 +218,24 @@ pub fn create_runtime_with_signals(
     if let Some(ref url) = options.base_url {
         state = state.with_base_url(url.clone());
     }
-    state.update_cached_rules();
+    state.stylesheets_changed();
 
-    // Share ONE `HttpClient` across ES module loading, thread-local `FETCH_CLIENT`,
-    // and `FetchState` instead of constructing redundant BoringSSL/QUIC clients
-    // when `options.http_client` is `None` (saves ~18ms+ on `with_profile` /
-    // `Page::from_html` while preserving per-runtime cookie jar isolation).
-    let resolved_client: Option<crate::net::HttpClient> = match options.http_client {
-        Some(client) => Some(client),
-        None => options
-            .stealth_profile
-            .as_ref()
-            .and_then(|profile| crate::net::HttpClient::new(profile).ok()),
-    };
+    // Everything that the scripts of a page load goes through one client, with
+    // one cookie jar and one proxy: that of the caller, or a new one.
+    let client = options.http_client.or_else(|| {
+        let profile = options.stealth_profile.as_ref()?;
+        HttpClient::new(profile).ok()
+    });
 
     // P2 — ES-module loader for document `<script type="module">`. Resolves
     // relative specifiers + fetches the import graph through the active HTTP
-    // client (honoring per-instance isolated cookie jars and proxies).
-    let module_loader: Option<std::rc::Rc<dyn deno_core::ModuleLoader>> =
-        options.stealth_profile.as_ref().map(|p| {
-            let loader = match resolved_client.clone() {
-                Some(client) => crate::js_runtime::module_loader::BrowserModuleLoader::with_client(
-                    p.clone(),
-                    client,
-                ),
-                None => crate::js_runtime::module_loader::BrowserModuleLoader::new(p.clone()),
-            }
-            .with_import_maps(import_map_handle.clone());
-            std::rc::Rc::new(loader) as std::rc::Rc<dyn deno_core::ModuleLoader>
-        });
-
-    // Install resolved isolated HttpClient so JS fetch() and document.cookie
-    // share the exact cookie jar and proxy config.
-    let fetch_state = if let Some(client) = resolved_client {
+    // client. Built before `stealth_profile` is moved into StealthState
+    // below. Without it, module SPA bundles throw SyntaxError and are dropped.
+    if let Some(client) = &client {
         crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
-        FetchState::new(Some(client))
-    } else {
-        FetchState::new(None)
-    };
+    }
+    let fetch_state = FetchState::new(client);
+    let module_loader = BrowserModuleLoader::new(fetch_state.clone(), module_document.clone());
 
     let stealth_state = StealthState::new_with_flags(
         options.stealth_profile,
@@ -293,66 +243,39 @@ pub fn create_runtime_with_signals(
         options.is_secure_context,
     );
 
-    // Match Chrome 147's renderer heap budget. V8's default ~1.5 GB OOMs
-    // on sites that build very large fingerprint payloads (a heavy
-    // fingerprint probe hits `Builtins_ArrayPrototypePush` OOM at ~1.8 GB
-    // on macOS arm64 — the engine is collecting hundreds of thousands of
-    // property descriptors across every WebIDL interface). Real Chrome on
-    // a desktop has 4 GB+ available per renderer; we mirror that.
-    //
-    let (heap_initial, heap_max) = heap_limits();
-    let create_params = deno_core::v8::CreateParams::default().heap_limits(heap_initial, heap_max);
-
     // Must outlive the `JsRuntime::new` call below — deno_core captures the
     // current tokio handle during isolate registration. See
     // `ensure_tokio_context`.
     let _tokio_guard = ensure_tokio_context();
 
     let mut runtime = JsRuntime::new(RuntimeOptions {
-        extensions: vec![
-            console_extension::init(),
-            crypto_extension::init(),
-            dom_extension::init(),
-            timer_extension::init(),
-            stealth_extension::init(),
-            fetch_extension::init(),
-            canvas_extension::init(),
-            layout_extension::init(),
-            websocket_extension::init(),
-            webgl_extension::init(),
-            sse_extension::init(),
-            input_extension::init(),
-            worker_extension::init(),
-            audio_extension::init(),
-            perf_extension::init(),
-            nav_extension::init(),
-        ],
-        startup_snapshot: options.startup_snapshot,
-        create_params: Some(create_params),
+        extensions: extensions(),
+        startup_snapshot: options.startup_snapshot.or_else(startup_snapshot),
+        create_params: Some(heap::limits_now()),
         // Enables postMessage transfer of SharedArrayBuffer between isolates.
         // The SAB *constructor* is always exposed by V8; we gate transfer
         // separately on `cross_origin_isolated`.
         shared_array_buffer_store: Some(SharedArrayBufferStore::default()),
-        module_loader,
+        module_loader: Some(std::rc::Rc::new(module_loader)),
+        validate_import_attributes_cb: Some(Box::new(
+            crate::js_runtime::native_fns::refuse_import_in_frame,
+        )),
         inspector: crate::perf_profile::cpu_enabled(),
         ..Default::default()
     });
+    uncaught::listen(runtime.v8_isolate());
 
     // Per-runtime NavSignal — populated by JS via op_set_pending_nav,
     // consumed by BrowserEventLoop to short-circuit run_until_idle.
     let nav_signal = NavSignal::new();
 
     // Insert states into OpState
-    let initial_base_url = options.base_url.as_ref().map(|u| u.as_str().to_string());
     runtime.op_state().borrow_mut().put(state);
-    runtime.op_state().borrow_mut().put(import_map_handle);
+    runtime.op_state().borrow_mut().put(module_document);
     runtime
         .op_state()
         .borrow_mut()
-        .put(crate::js_runtime::internal_state::InternalPageState::new(
-            initial_base_url,
-        ));
-    runtime.op_state().borrow_mut().put(TimerState::new());
+        .put(crate::js_runtime::internal_state::InternalPageState::default());
     runtime.op_state().borrow_mut().put(PerfState::new());
     runtime
         .op_state()
@@ -362,12 +285,7 @@ pub fn create_runtime_with_signals(
     runtime.op_state().borrow_mut().put(stealth_state);
     runtime.op_state().borrow_mut().put(fetch_state);
     runtime.op_state().borrow_mut().put(CanvasState::new());
-    runtime.op_state().borrow_mut().put(WebSocketState::new());
     runtime.op_state().borrow_mut().put(WebGLState::new());
-    runtime.op_state().borrow_mut().put(SseState::new());
-    // Per-Page worker-ownership tracker — every `new Worker(...)` push
-    // its id here so `Page::drop` can reap orphans (see
-    // `extensions::worker_ext::drain_owned_workers`).
     runtime
         .op_state()
         .borrow_mut()
@@ -397,13 +315,25 @@ pub fn create_runtime_with_signals(
         runtime.op_state().borrow_mut().put(realm_store);
     }
 
-    // Unified Zero-JS native WebIDL installation (profile-guided lazy Waves
-    // 1..10 + post-install hooks + streamlined stealth/SC/profile cleanup &
-    // baseline marking). Identical for cold start and V8 snapshot restore.
+    // Unified Zero-JS native WebIDL installation (Waves 1..10) + post-install
+    // hooks + native stealth/SC/profile cleanup. Identical for both cold start
+    // and zero-BOOTSTRAP_JS V8 snapshot restore.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::js_runtime::webidl::install_all_for_runtime(scope, false);
+        crate::js_runtime::webidl::install_wave1(scope);
+        crate::js_runtime::webidl::install_wave2(scope, false);
+        crate::js_runtime::webidl::install_wave3a(scope, false);
+        crate::js_runtime::webidl::install_wave3b(scope, false);
+        crate::js_runtime::webidl::install_wave4(scope, false);
+        crate::js_runtime::webidl::install_wave5(scope, false);
+        crate::js_runtime::webidl::install_wave6(scope, false);
+        crate::js_runtime::webidl::install_wave7(scope, false);
+        crate::js_runtime::webidl::install_wave8(scope, false);
+        crate::js_runtime::webidl::install_wave9(scope, false);
+        crate::js_runtime::webidl::install_wave10(scope, false);
+        crate::js_runtime::webidl::install_post_bootstrap(scope);
+        crate::js_runtime::webidl::stealth_cleanup::run_cleanup(scope, false);
     }
 
     // Hydrate persisted IndexedDB snapshot directly into Rust `OpState` after
@@ -443,16 +373,20 @@ pub fn create_runtime_with_signals(
             tracing::warn!(error = %e, "init script failed");
         }
     }
+    if !options.init_scripts.is_empty() {
+        let context = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), context);
+        crate::js_runtime::webidl::stealth_cleanup::keep_interfaces(scope);
+    }
 
     (runtime, nav_signal)
 }
 
 /// Create a minimal JsRuntime suitable for a Web Worker.
 ///
-/// Workers do not get DOM, layout, SSE, WebSocket, or input APIs. They
-/// DO get canvas (for `OffscreenCanvas`, which sites use inside
-/// workers per the WHATWG spec), console, crypto, timers, fetch,
-/// and the worker-side ops.
+/// Its global scope has no DOM, layout or input APIs. It DOES have canvas
+/// (for `OffscreenCanvas`, which sites use inside workers per the WHATWG
+/// spec), console, crypto, timers, fetch, and the worker-side ops.
 /// `is_secure_context` is inherited from the spawning document: a Worker is a
 /// secure context iff its owner is (HTML spec §"secure context"). Without this,
 /// the worker realm defaulted to insecure and `cleanup_bootstrap.js` stripped
@@ -462,37 +396,51 @@ pub fn create_worker_runtime(
     profile: Option<StealthProfile>,
     is_secure_context: bool,
 ) -> JsRuntime {
+    worker_runtime(profile, is_secure_context, None, ModuleDocument::default())
+}
+
+/// The same for a worker that loads what it asks for with `client`, and whose
+/// script stands at the address of `modules`.
+pub(crate) fn worker_runtime(
+    profile: Option<StealthProfile>,
+    is_secure_context: bool,
+    client: Option<HttpClient>,
+    modules: ModuleDocument,
+) -> JsRuntime {
     // Same requirement as the page runtime — worker realms are built on their
     // own threads, which may not have a runtime entered. See
     // `ensure_tokio_context`.
     let _tokio_guard = ensure_tokio_context();
 
+    let fetch_state = FetchState::new(client);
+    let module_loader = BrowserModuleLoader::new(fetch_state.clone(), modules.clone());
     let mut runtime = JsRuntime::new(RuntimeOptions {
-        extensions: vec![
-            console_extension::init(),
-            crypto_extension::init(),
-            timer_extension::init(),
-            fetch_extension::init(),
-            worker_extension::init(),
-            canvas_extension::init(),
-            stealth_extension::init(),
-            perf_extension::init(),
-        ],
+        extensions: extensions(),
+        startup_snapshot: startup_snapshot(),
+        create_params: Some(heap::limits_now()),
+        module_loader: Some(std::rc::Rc::new(module_loader)),
         ..Default::default()
     });
+    uncaught::listen(runtime.v8_isolate());
 
-    // Populate minimum states required by the enabled extensions.
+    // The state that the ops of the extensions expect.
     runtime
         .op_state()
         .borrow_mut()
         .put(crate::js_runtime::internal_state::InternalPageState::default());
-    runtime.op_state().borrow_mut().put(TimerState::new());
-    runtime.op_state().borrow_mut().put(FetchState::new(None));
+    runtime.op_state().borrow_mut().put(fetch_state);
+    runtime.op_state().borrow_mut().put(modules);
     runtime.op_state().borrow_mut().put(CanvasState::new());
     // PerfState is required by perf_extension's ops. Without it,
     // worker code that calls `performance.now()` or similar panics
     // inside gotham_state with "required type ... is not present".
     runtime.op_state().borrow_mut().put(PerfState::default());
+    runtime.op_state().borrow_mut().put(WebGLState::new());
+    runtime.op_state().borrow_mut().put(NavSignal::new());
+    runtime
+        .op_state()
+        .borrow_mut()
+        .put(crate::js_runtime::extensions::input_ext::BehaviorRngState::from_env_or_random());
     // Inject DomState even in workers (stubbed) to hold the stealth profile
     // so op_has_stealth_profile() works in the worker isolate.
     let mut dom_state = DomState::new(crate::dom::Dom::new());
@@ -519,12 +467,25 @@ pub fn create_worker_runtime(
         .borrow_mut()
         .put(crate::js_runtime::extensions::worker_ext::WorkerOwnership::default());
 
-    // Install Zero-JS native WebIDL interfaces (profile-guided lazy worker
-    // subset + post-install hooks + native stealth/SC/Deno cleanup).
+    // Install Zero-JS native WebIDL interfaces (Waves 1..10, worker-exposed
+    // subset) + post-install hooks + native stealth/SC/Deno cleanup — zero JS
+    // bootstrap evaluation in Worker isolates.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::js_runtime::webidl::install_all_for_runtime(scope, true);
+        crate::js_runtime::webidl::install_wave1(scope);
+        crate::js_runtime::webidl::install_wave2(scope, true);
+        crate::js_runtime::webidl::install_wave3a(scope, true);
+        crate::js_runtime::webidl::install_wave3b(scope, true);
+        crate::js_runtime::webidl::install_wave4(scope, true);
+        crate::js_runtime::webidl::install_wave5(scope, true);
+        crate::js_runtime::webidl::install_wave6(scope, true);
+        crate::js_runtime::webidl::install_wave7(scope, true);
+        crate::js_runtime::webidl::install_wave8(scope, true);
+        crate::js_runtime::webidl::install_wave9(scope, true);
+        crate::js_runtime::webidl::install_wave10(scope, true);
+        crate::js_runtime::webidl::install_post_bootstrap(scope);
+        crate::js_runtime::webidl::stealth_cleanup::run_cleanup(scope, true);
     }
 
     runtime

@@ -49,6 +49,8 @@ with Browser(
     tab2.close()
 ```
 
+`page.html` 与 `page.text` 保存页面加载完成时的内容。不需要时传入 `navigate(..., include_html=False, include_text=False)`，两者为空，长页面可节省 CPU 时间。
+
 ## 3. Asyncio 异步接口（`AsyncBrowser`、`AsyncTab`、`AsyncPage`、`AsyncFrame`）
 
 所有阻塞 Rust 调用均释放 Python GIL（`py.detach`），异步封装基于 `loop.run_in_executor` 实现（零 `asyncio.to_thread`，严格兼容 Python 3.8+），支持并发导航、`wait_for_response`、`wait_for_ws_frame` 与 `wait_for_download`：

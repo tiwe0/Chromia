@@ -2,7 +2,7 @@
 //!
 //! Kept in a dedicated submodule so `page.rs` never grows (net Δ ≤ 0).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::BrowserJsRuntime;
@@ -10,7 +10,7 @@ use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::net::HttpClient;
 use crate::page::{Page, is_secure_url};
 use crate::page_persistence::{BeforeCommitHook, NavInitConfig, StorageAreas};
-use crate::page_spa::SpaWaitOptions;
+use crate::page_spa::{SpaWaitOptions, compute_spa_wait_budget};
 use crate::profile_store::PersistedState;
 use crate::script_runner;
 use crate::stealth::StealthProfile;
@@ -26,15 +26,46 @@ pub struct NavigateTabOutcome {
     /// The loaded page (populated even when `wait_error` is `Some`).
     pub page: Page,
     /// `Some(err)` if post-commit page build/drain/poll or [`Page::wait_for_spa`]
-    /// timed out after the document committed.
+    /// timed out after the document committed, or if the scripts used up their
+    /// memory.
     pub wait_error: Option<deno_core::error::AnyError>,
+    /// Whether the navigation has already waited for what its caller wants.
+    pub(crate) has_waited: bool,
 }
 
 impl NavigateTabOutcome {
-    pub(crate) fn ok(page: Page) -> Self {
+    pub(crate) fn ok(mut page: Page) -> Self {
+        let wait_error = page.memory_error();
         Self {
             page,
-            wait_error: None,
+            wait_error,
+            has_waited: false,
+        }
+    }
+
+    pub(crate) fn waited(page: Page, met: Result<(), deno_core::error::AnyError>) -> Self {
+        let mut outcome = Self::ok(page);
+        outcome.wait_error = outcome.wait_error.or(met.err());
+        outcome.has_waited = true;
+        outcome
+    }
+
+    /// Wait for what the caller of a navigation wants if that is still to do. A
+    /// page that took too long to load is not waited for.
+    pub(crate) async fn wait(
+        &mut self,
+        options: Option<&SpaWaitOptions>,
+        nav_budget: Option<Duration>,
+        started_at: Instant,
+    ) {
+        if let Some(options) = options.filter(|options| !options.is_empty())
+            && self.wait_error.is_none()
+            && !self.has_waited
+        {
+            let budget = compute_spa_wait_budget(nav_budget, started_at.elapsed());
+            let met = Box::pin(self.page.wait_for_spa(options, budget)).await;
+            self.wait_error = met.err();
+            self.has_waited = true;
         }
     }
 
@@ -42,6 +73,7 @@ impl NavigateTabOutcome {
         Self {
             page,
             wait_error: Some(err),
+            has_waited: false,
         }
     }
 
@@ -99,6 +131,8 @@ pub(crate) struct TabNavOptions<'a> {
     pub(crate) nav_budget: Option<Duration>,
     pub(crate) wait_opts: Option<&'a SpaWaitOptions>,
     pub(crate) before_commit: Option<BeforeCommitHook>,
+    /// Run in each new document before its own scripts.
+    pub(crate) init_scripts: Vec<String>,
 }
 
 impl Page {
@@ -159,6 +193,7 @@ impl Page {
                 nav_budget,
                 wait_opts,
                 before_commit: None,
+                init_scripts: Vec::new(),
             },
         ))
         .await
@@ -182,15 +217,17 @@ impl Page {
             nav_budget,
             wait_opts,
             before_commit,
+            init_scripts,
         } = opts;
-        let started_at = std::time::Instant::now();
+        let started_at = Instant::now();
         if before_commit.is_none() {
             binding.context.update_tab_location(&binding.tab_id, url);
         }
 
         let mut init_cfg = NavInitConfig::humanized()
             .with_tab_binding(binding.clone())
-            .with_spa_wait(wait_opts.is_some_and(|o| !o.is_empty()));
+            .with_wait(wait_opts);
+        init_cfg.init_scripts = init_scripts;
         if let Some(hook) = before_commit {
             init_cfg = init_cfg.with_before_commit(hook);
         }
@@ -222,23 +259,10 @@ impl Page {
         // events queued while this tab was loading.
         binding
             .context
-            .update_tab_location(&binding.tab_id, outcome.page.url());
+            .update_tab_location(&binding.tab_id, &outcome.page.url());
         outcome.page.drain_cross_tab_events();
-
-        // If build/drain/poll already timed out after commit, skip `wait_for_spa`
-        // and preserve the partially rendered `Page` alongside the timeout error
-        // so callers (`tab_worker`) keep it inspectable.
-        if outcome.wait_error.is_none()
-            && let Some(opts) = wait_opts.filter(|o| !o.is_empty())
-        {
-            let wait_budget =
-                crate::page_spa::compute_spa_wait_budget(nav_budget, started_at.elapsed());
-            outcome.wait_error = Box::pin(outcome.page.wait_for_spa(opts, wait_budget))
-                .await
-                .err();
-            outcome.page.drain_cross_tab_events();
-        }
-
+        outcome.wait(wait_opts, nav_budget, started_at).await;
+        outcome.page.drain_cross_tab_events();
         Ok(outcome)
     }
 
@@ -279,11 +303,23 @@ impl Page {
         client: Option<HttpClient>,
         binding: TabContextBinding,
     ) -> Result<Self, deno_core::error::AnyError> {
+        Self::from_html_in_tab(html, url, profile, client, binding, Vec::new()).await
+    }
+
+    /// The same with `init_scripts`, which run before those of the page.
+    pub(crate) async fn from_html_in_tab(
+        html: &str,
+        url: &str,
+        profile: Option<StealthProfile>,
+        client: Option<HttpClient>,
+        binding: TabContextBinding,
+        init_scripts: Vec<String>,
+    ) -> Result<Self, deno_core::error::AnyError> {
         binding.context.update_tab_location(&binding.tab_id, url);
 
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
         let effective_client = {
@@ -307,26 +343,22 @@ impl Page {
             }
         };
 
-        let runtime = BrowserJsRuntime::with_options(
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 base_url: url::Url::parse(url).ok(),
                 stealth_profile: profile,
                 stylesheets,
+                init_scripts,
                 http_client: Some(effective_client.clone()),
                 is_secure_context: is_secure_url(url),
                 tab_binding: Some(binding.clone()),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
+        crate::page_spa::begin_first_document(&mut event_loop, url);
 
         for (i, script) in scripts.iter().enumerate() {
             if script.is_nomodule {
@@ -383,7 +415,8 @@ impl Page {
         // Drain any cross-tab events buffered before this tab finished setup,
         // then run microtasks/timers until idle.
         event_loop.runtime_mut().drain_cross_tab_events();
-        let _ = event_loop.run_until_idle(Duration::from_secs(8)).await;
+        let limit = Duration::from_secs(8);
+        let _ = crate::page_spa::come_to_rest(&mut event_loop, limit, None).await;
 
         Ok(Page {
             children: Vec::new(),

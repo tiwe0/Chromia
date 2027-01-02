@@ -107,8 +107,7 @@ pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
     clear_global_private_map(scope, PRIV_MS_BLOB_URLS);
 }
 
-/// Schedule a ref'd 0ms internal macrotask (falling back to a microtask only
-/// in bare unit-test isolates without timers installed).
+/// Schedule a ref'd 0ms internal macrotask.
 pub(super) fn schedule_mse_macrotask(
     scope: &mut v8::PinScope,
     cb: impl v8::MapFnTo<v8::FunctionCallback>,
@@ -119,9 +118,8 @@ pub(super) fn schedule_mse_macrotask(
         .data(data)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, func)
     {
-        scope.enqueue_microtask(func);
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, func);
     }
 }
 

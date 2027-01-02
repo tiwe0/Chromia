@@ -1,12 +1,16 @@
 //! Dirty-subtree incremental restyle and child-list diffing for
 //! [`crate::layout::LayoutEngine`].
 //!
-//! Soundness contract: any mutation that could affect `:has(...)` anchors,
+//! Soundness contract: any mutation that could affect
 //! containing-block chains (`Static <-> Positioned`), out-of-flow attachments
 //! escaping a dirty parent, non-leaf ancestor masks / parent child-rule
 //! candidates, or affected scoped ancestor structural/sibling pseudo-classes
 //! escalates cleanly (`return false`) so [`LayoutEngine::compute_for_root_with_index`]
-//! falls back to a full rebuild with zero partial state corruption.
+//! falls back to a full rebuild with zero partial state corruption. Elements whose
+//! style depends on a change through a `:has()` are among the
+//! [`Changes`](super::changes::Changes).
+
+use std::collections::BTreeMap;
 
 use taffy::TraversePartialTree;
 use taffy::prelude::Dimension;
@@ -33,7 +37,7 @@ struct IncStageState {
     handled_style: FastSet<u32>,
     /// `(node_id, propagate_siblings)`: `true` when `node_id`'s own attributes
     /// or `:empty` status changed; `false` when queued solely as a following
-    /// sibling of another dirty node.
+    /// sibling of another dirty node, or because of a `:has()`.
     style_targets: Vec<(NodeId, bool)>,
     style_set: FastSet<u32>,
 }
@@ -107,9 +111,6 @@ impl LayoutEngine {
         quirks_mode: bool,
     ) -> bool {
         let flags = rule_index.invalidation_flags();
-        if flags.has_unscoped_has_rule() {
-            return false;
-        }
         let pass = IncPassCtx {
             dom,
             root_doc,
@@ -119,12 +120,11 @@ impl LayoutEngine {
             flags,
         };
 
-        let dirty_style = std::mem::take(&mut self.dirty_style);
-        let dirty_children = std::mem::take(&mut self.dirty_children);
+        let changes = std::mem::take(&mut self.changes);
 
-        let mut pending_children: Vec<NodeId> = Vec::with_capacity(dirty_children.len());
+        let mut pending_children: Vec<NodeId> = Vec::with_capacity(changes.parents.len());
         let mut pending_children_set: FastSet<u32> = FastSet::default();
-        for pid in dirty_children {
+        for pid in changes.parents.into_iter().map(NodeId::from_raw) {
             if pid == root_doc {
                 return false;
             }
@@ -136,52 +136,42 @@ impl LayoutEngine {
         let mut state = IncStageState {
             rebuilt_nodes: FastSet::default(),
             handled_style: FastSet::default(),
-            style_targets: Vec::with_capacity(dirty_style.len()),
+            style_targets: Vec::with_capacity(changes.styles.len()),
             style_set: FastSet::default(),
         };
-        let mut initial_style_set: FastSet<u32> =
-            FastSet::with_capacity_and_hasher(dirty_style.len(), Default::default());
 
-        // Stage 1: Classify `dirty_style` nodes — check `:has(...)` safety and
-        // promote hidden (`display: none`) nodes whose DOM parent is live into
+        // Stage 1: Classify the nodes with another style — promote hidden
+        // (`display: none`) nodes whose DOM parent is live into
         // `pending_children` in case they just became visible (or changed a
         // sibling-combinator trigger class on a still-hidden sibling).
-        for nid in dirty_style {
+        for (&nid, &has_changed_itself) in &changes.styles {
+            let nid = NodeId::from_raw(nid);
             if nid == root_doc {
                 return false;
             }
             let Some(node) = dom.get(nid) else {
                 continue;
             };
-            initial_style_set.insert(nid.to_raw());
-            if let Some(meta) = self.meta_ref(nid) {
-                if flags.may_affect_has_rule(meta.ancestor_mask.union(meta.self_mask)) {
-                    return false;
-                }
+            if self.meta_ref(nid).is_some() {
                 if state.style_set.insert(nid.to_raw()) {
-                    state.style_targets.push((nid, true));
+                    state.style_targets.push((nid, has_changed_itself));
                 }
-            } else {
-                if flags.has_any_has_rules() && self.nearest_live_ancestor_hits_has(&pass, nid) {
-                    return false;
-                }
-                if let Some(dp) = node.parent {
-                    if self.meta_ref(dp).is_some() {
-                        if dp == root_doc {
-                            return false;
-                        }
-                        if pending_children_set.insert(dp.to_raw()) {
-                            pending_children.push(dp);
-                        }
-                    } else if flags.has_empty_pseudo
-                        && matches!(node.data, NodeData::Text(_))
-                        && dom
-                            .get(dp)
-                            .and_then(|p| p.parent)
-                            .is_some_and(|gp| self.meta_ref(gp).is_some())
-                    {
+            } else if let Some(dp) = node.parent {
+                if self.meta_ref(dp).is_some() {
+                    if dp == root_doc {
                         return false;
                     }
+                    if pending_children_set.insert(dp.to_raw()) {
+                        pending_children.push(dp);
+                    }
+                } else if flags.has_empty_pseudo
+                    && matches!(node.data, NodeData::Text(_))
+                    && dom
+                        .get(dp)
+                        .and_then(|p| p.parent)
+                        .is_some_and(|gp| self.meta_ref(gp).is_some())
+                {
+                    return false;
                 }
             }
         }
@@ -191,7 +181,7 @@ impl LayoutEngine {
             if state.rebuilt_nodes.contains(&pid.to_raw()) {
                 continue;
             }
-            if !self.apply_dirty_children_one(&pass, pid, &initial_style_set, &mut state) {
+            if !self.apply_dirty_children_one(&pass, pid, &changes.styles, &mut state) {
                 return false;
             }
         }
@@ -287,8 +277,7 @@ impl LayoutEngine {
                             if dp == root_doc {
                                 return false;
                             }
-                            let mut single_dirty = FastSet::default();
-                            single_dirty.insert(nid.to_raw());
+                            let single_dirty = BTreeMap::from([(nid.to_raw(), propagate_siblings)]);
                             if !self.apply_dirty_children_one(&pass, dp, &single_dirty, &mut state)
                             {
                                 return false;
@@ -308,18 +297,13 @@ impl LayoutEngine {
         &mut self,
         pass: &IncPassCtx<'_>,
         parent_id: NodeId,
-        style_set: &FastSet<u32>,
+        styles: &BTreeMap<u32, bool>,
         state: &mut IncStageState,
     ) -> bool {
         if parent_id == pass.root_doc {
             return false;
         }
         let Some(pm) = self.meta_ref(parent_id).cloned() else {
-            if pass.flags.has_any_has_rules()
-                && self.nearest_live_ancestor_hits_has(pass, parent_id)
-            {
-                return false;
-            }
             if pass.flags.has_empty_pseudo
                 && pass
                     .dom
@@ -333,10 +317,6 @@ impl LayoutEngine {
         };
 
         let child_anc_mask = pm.ancestor_mask.union(pm.self_mask);
-        if pass.flags.may_affect_has_rule(child_anc_mask) {
-            return false;
-        }
-
         let (new_dom_kids, new_elems, is_now_empty) = scan_dom_children_meta(pass.dom, parent_id);
         let mut new_dom_kid_set: FastSet<u32> =
             FastSet::with_capacity_and_hasher(new_dom_kids.len(), Default::default());
@@ -346,7 +326,7 @@ impl LayoutEngine {
 
         let first_styled_elem_idx = new_elems
             .iter()
-            .position(|cid| style_set.contains(&cid.to_raw()));
+            .position(|cid| styles.get(&cid.to_raw()) == Some(&true));
         if first_styled_elem_idx.is_some() && pass.flags.has_nth_of_selector {
             return false;
         }
@@ -461,7 +441,7 @@ impl LayoutEngine {
                         if cm.dom_parent != Some(parent_id) || cm.attach_parent != Some(parent_id) {
                             return false;
                         }
-                        if style_set.contains(&cid.to_raw()) {
+                        if styles.contains_key(&cid.to_raw()) {
                             self.tree
                                 .set_style(cm.taffy_id, text_taffy_style(text, pass.ctx));
                             state.handled_style.insert(cid.to_raw());
@@ -494,7 +474,7 @@ impl LayoutEngine {
                             return false;
                         }
                         let is_direct_taffy = cm.attach_parent == Some(parent_id);
-                        let needs_restyle = style_set.contains(&cid.to_raw())
+                        let needs_restyle = styles.contains_key(&cid.to_raw())
                             || (pass.flags.has_sibling_rules
                                 && first_styled_elem_idx.is_some_and(|s| i > s))
                             || (elems_changed
@@ -630,16 +610,6 @@ impl LayoutEngine {
             &mut scratch,
         );
 
-        // Check `:has(...)` safety before hiding so an element that adds a
-        // `:has(...)` trigger class and becomes `display: none` in the same
-        // frame still escalates cleanly.
-        if pass
-            .flags
-            .may_affect_has_rule(meta.ancestor_mask.union(new_self_mask))
-        {
-            return RestyleOutcome::Escalate;
-        }
-
         if (!resolved.has_explicit_display && is_non_rendered_tag(&elem.name.local))
             || resolved.is_display_none
         {
@@ -700,30 +670,6 @@ impl LayoutEngine {
 
         self.tree.set_style(meta.taffy_id, taffy_style);
         RestyleOutcome::Updated
-    }
-
-    fn nearest_live_ancestor_hits_has(&self, pass: &IncPassCtx<'_>, node_id: NodeId) -> bool {
-        let mut hidden_mask = AncestorMask::EMPTY;
-        let mut cur = Some(node_id);
-        let mut steps = 0usize;
-        while let Some(nid) = cur {
-            if let Some(meta) = self.meta_ref(nid) {
-                let full_mask = meta.ancestor_mask.union(meta.self_mask).union(hidden_mask);
-                return pass.flags.may_affect_has_rule(full_mask);
-            }
-            let Some(node) = pass.dom.get(nid) else {
-                return false;
-            };
-            if let NodeData::Element(elem) = &node.data {
-                hidden_mask = hidden_mask.union(pass.rule_index.element_ancestor_mask(elem));
-            }
-            cur = node.parent;
-            steps += 1;
-            if steps > 10_000 {
-                return true;
-            }
-        }
-        false
     }
 
     fn record_new_text_meta(

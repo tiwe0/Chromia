@@ -63,6 +63,10 @@ if (page.verdict === Verdict.PASS) {
 }
 ```
 
+`page.html` and `page.text` hold the page as it was after the load. If you do not
+need them, the options `includeHtml: false` and `includeText: false` leave them
+empty, which saves CPU time on long pages.
+
 If your runtime does not enable Explicit Resource Management (`await using`),
 use `try { ... } finally { await browser.close(); }`.
 

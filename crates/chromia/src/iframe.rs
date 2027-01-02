@@ -6,20 +6,34 @@
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::event_loop::BrowserEventLoop;
+use crate::event_loop::evaluate::NoAnswer;
 use crate::js_runtime::BrowserJsRuntime;
 use crate::js_runtime::runtime::BrowserRuntimeOptions;
-use crate::js_runtime::webidl::builder::delete_private;
-use crate::page_eval::{
-    InitialEvalJsonOutcome, PollPromiseJsonOutcome, poll_stashed_promise_json,
-    resolve_eval_timeout, run_initial_eval_json,
-};
-use crate::page_frames::DocUrlGuard;
-use crate::page_frames_eval::PENDING_FRAME_EVAL_PROMISE_KEY;
-use crate::page_spa::V8ActionGuard;
-use std::time::{Duration, Instant};
+use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
+use std::time::Duration;
 use tracing;
 
-const CHILD_ASYNC_POLL_WATCHER_GRACE: Duration = Duration::from_millis(100);
+/// How long the page waits for the timers and requests of a frame from an
+/// address. The frames of a page load one after the other, and most of them are
+/// advertisements. What is left goes on when something is done in the frame.
+const FIRST_TURN: Duration = Duration::from_millis(150);
+
+/// Run the timers and requests of a new frame. Whatever its scripts do, the
+/// frame is there.
+async fn settle(event_loop: &mut BrowserEventLoop, limit: Duration) {
+    if let Err(error) = event_loop.run_until_idle(limit).await {
+        tracing::warn!(%error, "iframe event loop error");
+    }
+}
+
+/// A script or style sheet of a frame. Many servers send a page instead of a
+/// file they do not have.
+async fn fetch_text(client: &crate::net::HttpClient, address: &str) -> Option<String> {
+    let address = crate::script_runner::resolve_http_url(address, address)?;
+    let response = client.get(&address).await.ok()?;
+    let text = response.ok().then(|| response.text())?;
+    (!text.trim_start().starts_with("<!")).then_some(text)
+}
 
 /// Info about an iframe found in the DOM.
 pub struct IframeInfo {
@@ -42,19 +56,21 @@ pub struct ChildIframe {
 impl ChildIframe {
     /// Create a child iframe from srcdoc HTML, reusing the parent's `client`
     /// so its isolated CookieJar and proxy configuration are preserved on the
-    /// thread-local `FETCH_CLIENT`.
+    /// thread-local `FETCH_CLIENT`. Its scripts may take `limit` together.
     pub async fn from_srcdoc(
         node_id: NodeId,
         html: &str,
         profile: &crate::stealth::StealthProfile,
         client: &crate::net::HttpClient,
+        limit: Duration,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = crate::script_runner::find_scripts(&dom);
-        let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = crate::script_runner::find_scripts(&mut dom, "about:srcdoc");
+        let stylesheet_entries =
+            crate::stylesheet_collector::find_stylesheets(&dom, "about:srcdoc");
         let stylesheets = crate::stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let runtime = BrowserJsRuntime::with_options(
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
@@ -62,8 +78,9 @@ impl ChildIframe {
                 http_client: Some(client.clone()),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
+        let guard = event_loop.guard(limit);
 
         // Execute scripts in the child's own V8 context. W2.7 — Chrome
         // reports `about:srcdoc` for srcdoc iframe stack frames.
@@ -79,8 +96,8 @@ impl ChildIframe {
             }
         }
 
-        // Run child event loop
-        event_loop.run_until_idle(Duration::from_secs(5)).await?;
+        settle(&mut event_loop, Duration::from_secs(5)).await;
+        guard.finish();
 
         Ok(Self {
             node_id,
@@ -90,17 +107,19 @@ impl ChildIframe {
         })
     }
 
-    /// Create a child iframe by fetching src URL via HTTP client.
+    /// Create a child iframe by fetching src URL via HTTP client. Its scripts
+    /// may take `limit` together.
     pub async fn from_url(
         node_id: NodeId,
         url: &str,
         client: &crate::net::HttpClient,
         stealth_profile: Option<&crate::stealth::StealthProfile>,
+        limit: Duration,
     ) -> Result<Self, deno_core::error::AnyError> {
         // CSP `frame-src` enforcement (falls back to child-src then
         // default-src). Real Chrome refuses to navigate iframes whose
         // src violates the parent's CSP, surfacing the same network-
-        // error shape we return on op_fetch blocks.
+        // error shape as for a blocked `fetch()`.
         if let Ok(parsed_url) = url::Url::parse(url)
             && let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
                 crate::net::csp::Directive::FrameSrc,
@@ -137,15 +156,16 @@ impl ChildIframe {
                 "<html><body></body></html>",
                 effective_profile,
                 client,
+                limit,
             ))
             .await?;
             child.url = url.to_string();
             return Ok(child);
         }
 
-        let dom = crate::html_parser::parse_html(&html);
-        let scripts = crate::script_runner::find_scripts(&dom);
-        let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
+        let mut dom = crate::html_parser::parse_html(&html);
+        let scripts = crate::script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom, url);
 
         // Fetch external stylesheets
         let mut stylesheets = Vec::new();
@@ -154,31 +174,8 @@ impl ChildIframe {
                 crate::stylesheet_collector::StylesheetEntry::Inline(css) => {
                     stylesheets.push(css.clone());
                 }
-                crate::stylesheet_collector::StylesheetEntry::External(href) => {
-                    let full_url = if href.starts_with("http") {
-                        href.clone()
-                    } else if href.starts_with('/') {
-                        if let Ok(base) = url::Url::parse(url) {
-                            format!(
-                                "{}://{}{}",
-                                base.scheme(),
-                                base.host_str().unwrap_or(""),
-                                href
-                            )
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        continue;
-                    };
-                    if let Ok(resp) = client.get(&full_url).await
-                        && resp.ok()
-                    {
-                        let text = resp.text();
-                        if !text.trim_start().starts_with("<!") {
-                            stylesheets.push(text);
-                        }
-                    }
+                crate::stylesheet_collector::StylesheetEntry::External(address) => {
+                    stylesheets.extend(fetch_text(client, address).await);
                 }
             }
         }
@@ -194,46 +191,20 @@ impl ChildIframe {
             options.stealth_profile = Some(profile.clone());
         }
 
-        let runtime = BrowserJsRuntime::with_options(dom, options);
+        let runtime = BrowserJsRuntime::try_with_options(dom, options)?;
         let mut event_loop = BrowserEventLoop::new(runtime);
+        let guard = event_loop.guard(limit);
 
-        // Set location
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
+        crate::page_spa::set_location(&mut event_loop, url);
 
         // Execute scripts, fetching external ones
         for (i, script) in scripts.iter().enumerate() {
-            let code = if let Some(src) = &script.src {
-                let full_url = if src.starts_with("http") {
-                    src.clone()
-                } else if src.starts_with('/') {
-                    if let Ok(base) = url::Url::parse(url) {
-                        format!(
-                            "{}://{}{}",
-                            base.scheme(),
-                            base.host_str().unwrap_or(""),
-                            src
-                        )
-                    } else {
-                        continue;
-                    }
-                } else {
-                    continue;
-                };
-                match client.get(&full_url).await {
-                    Ok(resp) if resp.ok() => {
-                        let text = resp.text();
-                        if text.trim_start().starts_with("<!") {
-                            continue;
-                        }
-                        text
-                    }
-                    _ => continue,
-                }
-            } else {
-                script.code.clone()
+            let code = match &script.src {
+                Some(address) => match fetch_text(client, address).await {
+                    Some(code) => code,
+                    None => continue,
+                },
+                None => script.code.clone(),
             };
 
             if code.trim().is_empty() {
@@ -252,8 +223,8 @@ impl ChildIframe {
             }
         }
 
-        // Run child event loop (shorter timeout for iframes)
-        event_loop.run_until_idle(Duration::from_secs(10)).await?;
+        settle(&mut event_loop, FIRST_TURN).await;
+        guard.finish();
 
         Ok(Self {
             node_id,
@@ -271,146 +242,21 @@ impl ChildIframe {
     /// Evaluate JS synchronously in the child's V8 context and serialize the
     /// result natively via `v8::json::stringify` (zero JS wrapper strings).
     pub fn evaluate_json(&mut self, js: &str) -> Result<serde_json::Value, String> {
-        let _url_guard = DocUrlGuard::push(&self.url);
-        match self.event_loop.runtime_mut().with_scope(|scope| {
-            let global = scope.get_current_context().global(scope);
-            run_initial_eval_json(scope, global, PENDING_FRAME_EVAL_PROMISE_KEY, js, false)
-        }) {
-            InitialEvalJsonOutcome::Settled(res) => res,
-            InitialEvalJsonOutcome::Terminated => Err("evaluate timed out".to_string()),
-            InitialEvalJsonOutcome::Pending => {
-                Err("unexpected pending Promise in synchronous evaluate_json".to_string())
-            }
-        }
+        let answer = self.event_loop.evaluate_now(&[], js, DEFAULT_EVAL_TIMEOUT);
+        answer.map_err(NoAnswer::into_message)
     }
 
     /// Evaluate JS inside the child iframe's isolated V8 runtime with optional
-    /// Promise awaiting and timeout, serializing the result natively in C++
-    /// via `v8::json::stringify`.
+    /// Promise awaiting and timeout, and return its value as JSON.
     pub async fn evaluate_json_with_options(
         &mut self,
         js: &str,
         await_promise: bool,
         timeout: Option<Duration>,
     ) -> Result<serde_json::Value, String> {
-        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
-        let url_guard = DocUrlGuard::push(&self.url);
-
-        let t0 = Instant::now();
-        let sync_guard = (!effective_timeout.is_zero()).then(|| {
-            V8ActionGuard::new(
-                self.event_loop.runtime_mut().isolate_handle(),
-                effective_timeout,
-            )
-        });
-
-        let initial = self.event_loop.runtime_mut().with_scope(|scope| {
-            let global = scope.get_current_context().global(scope);
-            run_initial_eval_json(
-                scope,
-                global,
-                PENDING_FRAME_EVAL_PROMISE_KEY,
-                js,
-                await_promise,
-            )
-        });
-
-        let _sync_fired = sync_guard.is_some_and(V8ActionGuard::finish);
-        self.event_loop.runtime_mut().cancel_terminate_execution();
-        drop(url_guard);
-
-        match initial {
-            InitialEvalJsonOutcome::Settled(res) => return res,
-            InitialEvalJsonOutcome::Terminated => {
-                return Err(format!(
-                    "frame evaluate timed out after {}ms",
-                    effective_timeout.as_millis()
-                ));
-            }
-            InitialEvalJsonOutcome::Pending => {}
-        }
-
-        let rem0 = effective_timeout.saturating_sub(t0.elapsed());
-        let mut async_guard = (!rem0.is_zero()).then(|| {
-            V8ActionGuard::new(
-                self.event_loop.runtime_mut().isolate_handle(),
-                rem0.saturating_add(CHILD_ASYNC_POLL_WATCHER_GRACE),
-            )
-        });
-        let mut settled: Option<Result<serde_json::Value, String>> = None;
-        let mut terminated = false;
-
-        loop {
-            let rem = effective_timeout.saturating_sub(t0.elapsed());
-            if rem.is_zero() || async_guard.as_ref().is_some_and(V8ActionGuard::was_fired) {
-                break;
-            }
-            let tick_t0 = Instant::now();
-            let step = Duration::from_millis(50).min(rem);
-            let _tick_url = DocUrlGuard::push(&self.url);
-            let _ = self.event_loop.run_until_idle(step).await;
-            drop(_tick_url);
-
-            match self.event_loop.runtime_mut().with_scope(|scope| {
-                poll_stashed_promise_json(scope, PENDING_FRAME_EVAL_PROMISE_KEY)
-            }) {
-                PollPromiseJsonOutcome::Fulfilled(val) => {
-                    settled = Some(Ok(val));
-                    break;
-                }
-                PollPromiseJsonOutcome::Failed(reason) => {
-                    settled = Some(Err(reason));
-                    break;
-                }
-                PollPromiseJsonOutcome::Terminated => {
-                    terminated = true;
-                    break;
-                }
-                PollPromiseJsonOutcome::Pending => {}
-            }
-
-            let tick_elapsed = tick_t0.elapsed();
-            let rem_after = effective_timeout.saturating_sub(t0.elapsed());
-            if tick_elapsed < Duration::from_millis(15) && !rem_after.is_zero() {
-                tokio::time::sleep(
-                    Duration::from_millis(15)
-                        .saturating_sub(tick_elapsed)
-                        .min(rem_after),
-                )
-                .await;
-            } else {
-                tokio::task::yield_now().await;
-            }
-        }
-
-        let async_fired = async_guard.take().is_some_and(V8ActionGuard::finish);
-        self.event_loop.runtime_mut().cancel_terminate_execution();
-
-        let final_outcome = self.event_loop.runtime_mut().with_scope(|scope| {
-            let outcome = if let Some(res) = settled {
-                Some(res)
-            } else if terminated || async_fired {
-                None
-            } else {
-                match poll_stashed_promise_json(scope, PENDING_FRAME_EVAL_PROMISE_KEY) {
-                    PollPromiseJsonOutcome::Fulfilled(val) => Some(Ok(val)),
-                    PollPromiseJsonOutcome::Failed(reason) => Some(Err(reason)),
-                    PollPromiseJsonOutcome::Terminated | PollPromiseJsonOutcome::Pending => None,
-                }
-            };
-            let global = scope.get_current_context().global(scope);
-            delete_private(scope, global, PENDING_FRAME_EVAL_PROMISE_KEY);
-            outcome
-        });
-
-        match final_outcome {
-            Some(Ok(val)) => Ok(val),
-            Some(Err(reason)) => Err(reason),
-            None => Err(format!(
-                "frame evaluate timed out awaiting Promise after {}ms",
-                effective_timeout.as_millis()
-            )),
-        }
+        let limit = timeout.unwrap_or(DEFAULT_EVAL_TIMEOUT);
+        let answer = self.event_loop.evaluate(&[], js, await_promise, limit);
+        answer.await.map_err(NoAnswer::into_message)
     }
 
     /// Query the child's DOM for text content of a selector match.
@@ -463,14 +309,20 @@ impl Drop for ChildIframeStack {
     }
 }
 
-/// Find all `<iframe>` elements in the DOM.
-pub fn find_iframes(dom: &Dom) -> Vec<IframeInfo> {
+/// Find all `<iframe>` elements of the document at `address`.
+pub fn find_iframes(dom: &Dom, address: &str) -> Vec<IframeInfo> {
     let mut iframes = Vec::new();
-    collect_iframes(dom, NodeId::DOCUMENT, &mut iframes);
+    let absolute = dom.absolute_addresses(address);
+    collect_iframes(dom, NodeId::DOCUMENT, &absolute, &mut iframes);
     iframes
 }
 
-fn collect_iframes(dom: &Dom, node_id: NodeId, iframes: &mut Vec<IframeInfo>) {
+fn collect_iframes(
+    dom: &Dom,
+    node_id: NodeId,
+    absolute: &impl Fn(&str) -> String,
+    iframes: &mut Vec<IframeInfo>,
+) {
     let children = dom.children(node_id);
     for child_id in children {
         if let Some(node) = dom.get(child_id) {
@@ -486,14 +338,14 @@ fn collect_iframes(dom: &Dom, node_id: NodeId, iframes: &mut Vec<IframeInfo>) {
                     .attrs
                     .iter()
                     .find(|a| a.name.local == "src")
-                    .map(|a| a.value.clone());
+                    .map(|a| absolute(&a.value));
                 iframes.push(IframeInfo {
                     node_id: child_id,
                     srcdoc,
                     src,
                 });
             }
-            collect_iframes(dom, child_id, iframes);
+            collect_iframes(dom, child_id, absolute, iframes);
         }
     }
 }

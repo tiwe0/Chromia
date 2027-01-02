@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/architecture/event-loop.md)
 
-Chromia builds a browser-accurate task, microtask, and hydration scheduler directly on top of **`deno_core 0.415`** + **Tokio**, with native V8 timers, negative internal macrotask IDs, a parallel HTTP/2 dynamic script loader, SSE-tolerant `networkidle`, and deterministic V8 preemption guards.
+Chromia builds a browser-accurate task, microtask, and hydration scheduler directly on top of **`deno_core 0.415`** + **Tokio**, with one native clock for all timers, a parallel HTTP/2 dynamic script loader, SSE-tolerant `networkidle`, and deterministic V8 preemption guards.
 
 ---
 
@@ -12,56 +12,79 @@ Chromia builds a browser-accurate task, microtask, and hydration scheduler direc
 Tokio Runtime
   └── BrowserEventLoop (crates/chromia/src/event_loop/mod.rs)
         ├── deno_core::JsRuntime event loop (V8 microtasks + async ops + Promises)
-        ├── Native Timers (webidl/timers/mod.rs)
-        │     ├── User setTimeout / setInterval (positive IDs 1, 2, ...)
-        │     ├── Internal macrotasks (negative IDs -1, -2, ... — invisible to clearTimeout)
-        │     ├── requestAnimationFrame (Box-Muller Gaussian cadence jitter)
-        │     └── requestIdleCallback / IdleDeadline
+        ├── Native Timers (webidl/timers/)
+        │     ├── One clock per isolate (clock.rs), one queue of tasks (tasks.rs)
+        │     ├── setTimeout / setInterval (timeouts.rs)
+        │     ├── requestAnimationFrame (animation_frame.rs, Gaussian cadence jitter)
+        │     └── requestIdleCallback / IdleDeadline (idle.rs)
         ├── Dynamic SPA Script Loader (webidl/dom/spa_loader/)
-        │     ├── Parallel async H2 fetches (`op_fetch_resource_async`)
-        │     └── Insertion-ordered execution queue (`<script async=false>`)
+        │     ├── Scripts, modules and style sheets loaded side by side
+        │     ├── What runs in order, in tasks of its own (ordered_queue.rs)
+        │     └── DOMContentLoaded and load (progress.rs)
         ├── Cross-Tab Event Drain (webidl::drain_cross_tab_events)
         └── Preemption & Hydration (page_spa.rs)
               ├── V8DeadlineWatcher / V8ActionGuard (terminate_execution)
               └── SpaWaitOptions (wait_for_selector + SSE-tolerant networkidle)
 ```
 
+Each callback of a timer and each message is a **task of its own**: the microtasks it leaves run before the next one starts, as in Chrome. The listeners of one event that the engine fires still run in one go, and the microtasks of all of them after the last one.
+
+Everything that waits for a page, such as an awaited promise, a selector or a quiet network, goes through `BrowserEventLoop::run_until` (`event_loop/wait.rs`). It looks again whenever something has happened in the page, at the latest after 25 ms, so an answer does not wait for the next round of a polling loop.
+
 ---
 
-## Native Timers & Internal Macrotasks (`webidl/timers/mod.rs`)
+## Timers & Tasks (`webidl/timers/`)
 
-All timer callbacks and arguments live inside per-context `v8::Private` `v8::Map`s (`PRIV_TIMER_CBS`, `PRIV_RAF_CBS`, `PRIV_RIC_CBS`) with zero `v8::Global` cycles and zero JS-visible globals. Pristine `Deno.core.ops.op_timer_sleep` and `Deno.core.unrefOpPromise` are captured into `v8::Private` slots before `Deno` is stripped and inherited by child iframe realms.
+- **One clock** (`clock.rs`). All timers of an isolate are kept in one ordered map in Rust, and one Tokio task sleeps until the first of them is due. The event loop does not count it, so a page with a timer for tomorrow can be idle. Starting a timer costs one insert and clearing it one remove, after which nothing is left of it.
+- **One queue of tasks** (`tasks.rs`). Whatever is due runs there in the order of its time, each callback as a task of its own.
+- **Chrome's shortest delay.** There is none at first, and 4 ms once more than five timers in a row have led to the running task. An interval keeps its rhythm however long its callback takes.
+- **The engine's own work is invisible.** `timers::schedule_macrotask` and `timers::schedule_bg_timeout` use the queue and the clock without a number that a page could see or clear.
 
-### User Timers vs. Negative Internal Macrotasks
+### When a page is quiet
 
-- **User timers** (`setTimeout`, `setInterval`) receive positive monotonic IDs (`1, 2, ...`). `setInterval` clamps delays to `>= 4 ms`.
-- **Internal browser macrotasks** (`timers::schedule_macrotask`, `timers::schedule_bg_timeout`) receive **negative IDs (`-1, -2, ...`)** via `TimerRegistry::alloc_internal_id`. Because `clearTimeout` / `clearInterval` ignore `id <= 0`, page scripts cannot cancel engine macrotasks or detect internal scheduling through gaps in user timer IDs.
-- **Unref heuristics**:
-  - `setTimeout` unrefs delays `>= 2000 ms` unless `InternalPageState.keep_long_timers_refed` is active (e.g., challenge wait mode).
-  - `setInterval` keeps tick 0 ref'd (`< 2000 ms`) and unrefs subsequent recurring ticks so polling loops do not pin `run_until_idle` indefinitely.
-  - `schedule_macrotask` is always ref'd (`0 ms`) so `run_until_idle` drains engine-queued events cleanly before returning, while `schedule_bg_timeout` always unrefs background pumps.
+`run_until_idle` returns as soon as nothing is under way that leads to content:
 
-### Subsystems Using Internal Macrotasks
+- **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Content that appears in steps is waited for, and a loop that polls or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
+- **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news. So do modules, `import()`, and the scripts and style sheets that scripts have added. What is asked for ends with its page, so the next one does not wait for it.
+- **Workers, sockets and event streams count for 250 ms**, from their start on and however much they have to say.
+- **Eight seconds are the limit** for a page that does not come to rest at all.
 
-Multiple WebIDL subsystems schedule asynchronous delivery onto `timers::schedule_macrotask` (falling back to microtasks only in bare unit-test isolates without timers):
+What did not count goes on all the same while something else waits for the page.
+
+### Subsystems that use the queue
+
+Several subsystems deliver through `timers::schedule_macrotask`:
 
 - **`ResizeObserver` & `IntersectionObserver`** (`webidl/observers/mod.rs`) — Initial observation delivery runs on a macrotask so `.observe()` inside a React `useLayoutEffect` / commit phase never re-enters synchronously in the same microtask checkpoint (preventing React Error #327).
 - **`window.postMessage` & `MessagePort` / `MessageChannel`** (`webidl/messaging/`, `window_env/`) — Delivers structured-cloned `MessageEvent`s asynchronously across tasks and realms.
 - **W3C MSE (`MediaSource` / `SourceBuffer` / `SourceBufferList`)** (`webidl/media_rtc/`) — Fires trusted `sourceopen`, `sourceended`, `sourceclose`, `addsourcebuffer`, `removesourcebuffer`, `updatestart` → `update` → `updateend`, and `abort` events in strict FIFO task order with generation / `op_seq` guards.
 
-On `Page::reset_for_reuse`, `timers::reset_for_reuse` increments `TimerRegistry.generation`, clears all private callback maps, and clears `TimerState`, automatically discarding any in-flight timers or macrotasks from the outgoing document.
+`Page::reset_for_reuse` empties the clock and the queue (`timers::reset_for_reuse`) and ends the workers, connections and requests of the old document.
+
+### Messages from outside (`js_runtime/deliveries.rs`)
+
+What workers, WebSockets and event streams send, and the answers to requests, reach the page in tasks of their own, and not through a chain of promises:
+
+- **No message depends on the one before.** A listener that had to be ended, because it ran for too long, does not silence those after it.
+- **They belong to a window.** When the page navigates, the frame leaves or the tab closes, its workers are stopped and its servers hear that the page has gone away (close code 1001), as from Chrome.
+- **Requests end when nobody wants them any more.** `fetch()`, `XMLHttpRequest` and images share one way to the network, to `data:` and to `blob:` addresses (`fetch_ext::Request`). `abort()`, a `timeout` and the end of the page close the connection.
+- **Event streams are read while they arrive** (`webidl/net_apis/event_stream.rs`). When one ends, the page hears of it and the stream begins again where it was, after the time that the server has asked for.
+- **A page that stands still gets no flood.** Up to 32 messages of a sender are on their way to the scripts, and up to 16 MB wait behind them. Then the server of a socket has to wait, and a worker stands still at its next `postMessage()`.
 
 ---
 
 ## Dynamic SPA Script Loader (`webidl/dom/spa_loader/`)
 
-Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src="...">` tags during hydration. Chromia handles this natively without blocking V8:
+Applications put scripts, modules and style sheets into the page while they run. The loader takes care of these, and of those in a document that a client writes with `document.open()`, `write()` and `close()`:
 
-1. **Parallel async H2 fetches**: When JS appends a dynamic `<script>` element, `spa_loader` dispatches `op_fetch_resource_async` concurrently over the shared single-flight HTTP/2 connection pool (and cross-tab `SubresourceCache`).
-2. **HTML-spec ordered execution (`spa_loader/ordered_queue.rs`)**:
-   - `<script async>` executes as soon as its fetch resolves.
-   - `<script async=false>` (WHATWG HTML §4.12.1.1) fetches in parallel but drains strictly in DOM insertion order via `OrderedScriptEntry` in `SpaLoaderState`, storing `HTMLScriptElement` references in a `v8::Private` `v8::Map` (`PRIV_ORDERED_SCRIPT_ELS`) and dropping all `RefCell` borrows before evaluating scripts or firing `load` / `error` events.
-3. **Safety caps**: Recursion depth is capped (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_NODE_INSERT_DEPTH = 64`) to protect against pathological self-inserting scripts.
+- **All of them are loaded at once**, through the client of the page and the `SubresourceCache` that its tabs share. A module is loaded with everything that it imports while the ones before it still run.
+- **What runs in order stands in a line** (`ordered_queue.rs`): the scripts with `async = false` as they were added, and the scripts and sheets of a written document as in its markup. Each runs in a task of its own. An `async` script runs as soon as it is there, in a written document after the scripts before it, as the parser of a browser gets to it only then. A module is done when it has run as far as its first `await`.
+- **Scripts only wait for sheets that count**, and not for one that is for print, is an alternate one or has another `type`.
+- **An endless script costs the others time, but not their turn.** The watchdog ends it, and what is behind it runs in the next turn of the event loop.
+- **`load` comes when they are there** (`progress.rs`), also those that the added scripts have added themselves. What takes more than five seconds is not waited for, and nothing is once the navigation has to answer.
+- **Policies hold for all of them**: `script-src-elem` and `style-src-elem` for addresses; nonces, hashes, `'strict-dynamic'` and `'unsafe-inline'` for inline modules (`net/csp/inline.rs`).
+
+Scripts that come in through `document.write()` of a running script run before it goes on. How deep they may be nested is limited (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_LOAD_DEPTH = 64`).
 
 ---
 
@@ -69,7 +92,7 @@ Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src=
 
 `Page::wait_for_spa` and `SpaWaitOptions` wait explicitly for post-navigation hydration without hanging on persistent connections:
 
-- **`wait_for_selector`**: Polls until a CSS selector matches in the live DOM.
+- **`wait_for_selector`**: Waits until a CSS selector matches in the live DOM.
 - **`wait_for_network_idle_ms`**: Requires the quiet window to elapse while pending dynamic `<script>` fetches are `0` AND active short-lived non-SSE `fetch()` / XHR calls stay at or below `network_idle_max_inflight` (`None` / `Some(0)` = `networkidle0`, `Some(2)` = `networkidle2`).
 - **SSE & long-poll tolerance**: `fetch_ext::track_active_js_fetch(is_sse)` tracks `Accept: text/event-stream` and long-poll streams separately so open Server-Sent Events or streaming endpoints never stall `networkidle`.
 
@@ -77,14 +100,15 @@ Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src=
 
 ## Preemption Guards & Event-Loop Profiling
 
-### `V8DeadlineWatcher` & `V8ActionGuard` (`page_spa.rs`)
+### `V8DeadlineWatcher` & `V8ActionGuard` (`v8_deadline.rs`)
 
-- **`V8DeadlineWatcher`**: Spawns a lightweight watcher thread polling cancellation at `<= 20 ms` granularity; if the deadline expires before drop, it invokes `v8::IsolateHandle::terminate_execution()`. Calling `stop_and_was_fired()` joins the watcher before inspecting `fired`, eliminating check-before-drop races.
+- **`V8DeadlineWatcher`**: One thread serves all isolates of the process and sleeps until the earliest deadline, so guarding a script costs one map insert and one remove. Once a deadline has passed, it invokes `v8::IsolateHandle::terminate_execution()` every 10 ms until the watcher is stopped: V8 ends one call only, and the next listener or timer might never end either. After `stop_and_was_fired()` has returned, the watcher cannot fire any more.
+- **Every script has a limit**: 30 s for `evaluate` and all its variants unless the caller sets another one, and 10 s for what still runs when the time of `run_until_idle` is over (250 ms once a script of the page had to be ended). A request that blocks the page, such as a synchronous `XMLHttpRequest`, ends with its script. Scripts also run where nobody thinks of them, such as a getter of the page that `scroll` reads, or a listener for messages of another tab. Those that have no deadline of their own are ended after 30 to 35 s (`ScriptLimit`): a runtime notes when it starts a script, which costs no lock, and the watchdog looks at these notes every 5 s. Closing a tab or an engine ends the scripts that are left, so an endless loop in a page never keeps a thread.
 - **`V8ActionGuard`**: Scoped RAII wrapper used by discrete interactions (`click`, `type_text`, `scroll`, `hover`, `press`, `select_option`, `set_input_files`) and iframe operations. It always stops the watcher and calls `cancel_terminate_execution()` on both normal return and async future cancellation/drop without poisoning `InternalPageState.js_terminated`.
 
-### Profiling (`event_loop/mod.rs`)
+### Profiling (`event_loop/profile.rs`)
 
-Set `CHROMIA_EVENT_LOOP_PROFILE=1` (and optionally `CHROMIA_EVENT_LOOP_PROFILE_LABEL`) to record per-tick wall-clock microseconds and `deno_core` `RuntimeActivity` counts (pending async ops, timers, intervals, open resources) and print a summary histogram at exit. Zero overhead when unset (cached via `OnceLock`).
+Set `CHROMIA_EVENT_LOOP_PROFILE=1` (and optionally `CHROMIA_EVENT_LOOP_PROFILE_LABEL`) to record per-tick wall-clock microseconds and `deno_core` activity (pending async ops, timers, open resources) and print a summary histogram at exit. Zero overhead when unset (cached via `OnceLock`).
 
 ---
 

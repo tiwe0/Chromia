@@ -10,7 +10,7 @@ use crate::cdp::state::{CdpConnState, SessionState};
 use crate::routes::DEFAULT_MAX_ITERATIONS;
 use crate::routes::instances::resolve_nav_timeout;
 use chromia::cdp::{CdpEventOut, CdpTabCmd, CdpTabResponse, ExecutionContextDesc};
-use chromia::host::CaptureQuery;
+use chromia::host::{CaptureQuery, Contents, NavigateOptions};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -71,6 +71,41 @@ pub fn emit_execution_contexts(
     }
 }
 
+/// Sends the event `method` of the domain `Page` if the client has enabled that.
+fn send_page_event(conn: &CdpConnState, session: &SessionState, method: &str, params: Value) {
+    let flags = session.flags.read().unwrap_or_else(|e| e.into_inner());
+    let is_enabled = flags.page_enabled;
+    drop(flags);
+    if is_enabled {
+        let sid = session.wire_session_id.clone();
+        conn.send_event(CdpEventMsg::session(sid, method, params));
+    }
+}
+
+/// Sends the lifecycle events `names` of the document `loader_id` if the client
+/// has enabled them.
+fn send_lifecycle(conn: &CdpConnState, session: &SessionState, loader_id: &str, names: &[&str]) {
+    let flags = session.flags.read().unwrap_or_else(|e| e.into_inner());
+    let is_enabled = flags.lifecycle_events_enabled;
+    drop(flags);
+    if !is_enabled {
+        return;
+    }
+    let timestamp = cdp_timestamp();
+    for name in names {
+        conn.send_event(CdpEventMsg::session(
+            session.wire_session_id.clone(),
+            "Page.lifecycleEvent",
+            json!({
+                "frameId": session.target_id,
+                "loaderId": loader_id,
+                "name": name,
+                "timestamp": timestamp,
+            }),
+        ));
+    }
+}
+
 /// Emits Chrome's post-navigation lifecycle sequence for `loader_id`:
 /// `commit` (optional) -> `domContentEventFired` -> `DOMContentLoaded` ->
 /// `loadEventFired` -> `load` -> `networkAlmostIdle` -> `networkIdle` ->
@@ -81,100 +116,40 @@ pub fn emit_post_load_lifecycle(
     loader_id: &str,
     include_commit: bool,
 ) {
-    let (page_enabled, lifecycle_enabled) = {
-        let g = session.flags.read().unwrap_or_else(|e| e.into_inner());
-        (g.page_enabled, g.lifecycle_events_enabled)
-    };
-    let ts = cdp_timestamp();
-    let sid = session.wire_session_id.clone();
-    let frame_id = session.target_id.as_str();
+    if include_commit {
+        send_lifecycle(conn, session, loader_id, &["commit"]);
+    }
+    emit_parsed(conn, session, loader_id);
+    emit_loaded(conn, session, loader_id);
+}
 
-    if include_commit && lifecycle_enabled {
-        conn.send_event(CdpEventMsg::session(
-            sid.clone(),
-            "Page.lifecycleEvent",
-            json!({
-                "frameId": frame_id,
-                "loaderId": loader_id,
-                "name": "commit",
-                "timestamp": ts,
-            }),
-        ));
-    }
-    if page_enabled {
-        conn.send_event(CdpEventMsg::session(
-            sid.clone(),
-            "Page.domContentEventFired",
-            json!({ "timestamp": ts }),
-        ));
-    }
-    if lifecycle_enabled {
-        conn.send_event(CdpEventMsg::session(
-            sid.clone(),
-            "Page.lifecycleEvent",
-            json!({
-                "frameId": frame_id,
-                "loaderId": loader_id,
-                "name": "DOMContentLoaded",
-                "timestamp": ts,
-            }),
-        ));
-    }
-    if page_enabled {
-        conn.send_event(CdpEventMsg::session(
-            sid.clone(),
-            "Page.loadEventFired",
-            json!({ "timestamp": ts }),
-        ));
-    }
-    if lifecycle_enabled {
-        for name in ["load", "networkAlmostIdle", "networkIdle"] {
-            conn.send_event(CdpEventMsg::session(
-                sid.clone(),
-                "Page.lifecycleEvent",
-                json!({
-                    "frameId": frame_id,
-                    "loaderId": loader_id,
-                    "name": name,
-                    "timestamp": ts,
-                }),
-            ));
-        }
-    }
-    if page_enabled {
-        conn.send_event(CdpEventMsg::session(
-            sid,
-            "Page.frameStoppedLoading",
-            json!({ "frameId": frame_id }),
-        ));
-    }
+fn emit_parsed(conn: &CdpConnState, session: &SessionState, loader_id: &str) {
+    let params = json!({ "timestamp": cdp_timestamp() });
+    send_page_event(conn, session, "Page.domContentEventFired", params);
+    send_lifecycle(conn, session, loader_id, &["DOMContentLoaded"]);
+}
+
+fn emit_loaded(conn: &CdpConnState, session: &SessionState, loader_id: &str) {
+    let params = json!({ "timestamp": cdp_timestamp() });
+    send_page_event(conn, session, "Page.loadEventFired", params);
+    let names = ["load", "networkAlmostIdle", "networkIdle"];
+    send_lifecycle(conn, session, loader_id, &names);
+    let params = json!({ "frameId": session.target_id });
+    send_page_event(conn, session, "Page.frameStoppedLoading", params);
 }
 
 /// Emits initial lifecycle events when `Page.setLifecycleEventsEnabled(true)`
 /// is called on a session whose document is already loaded.
 pub fn emit_initial_lifecycle_snapshot(conn: &CdpConnState, session: &SessionState) {
     let loader_id = session.current_loader_id();
-    let ts = cdp_timestamp();
-    let sid = session.wire_session_id.clone();
-    let frame_id = session.target_id.as_str();
-    for name in [
+    let names = [
         "init",
         "DOMContentLoaded",
         "load",
         "networkAlmostIdle",
         "networkIdle",
-    ] {
-        conn.send_event(CdpEventMsg::session(
-            sid.clone(),
-            "Page.lifecycleEvent",
-            json!({
-                "frameId": frame_id,
-                "loaderId": loader_id,
-                "name": name,
-                "timestamp": ts,
-            }),
-        ));
-    }
+    ];
+    send_lifecycle(conn, session, &loader_id, &names);
 }
 
 /// Performs a full `Page.navigate` / `Page.reload` on `session`'s tab and
@@ -281,12 +256,18 @@ pub async fn perform_navigation(
             Err(e) => Err(e),
         }
     } else if is_http {
-        let timeout = resolve_nav_timeout(None, conn.app.config.default_nav_timeout_ms)
-            .map_err(CdpErrorObj::from)?;
-        session
-            .tab
-            .navigate_with_options(url, DEFAULT_MAX_ITERATIONS, timeout, None)
-            .await
+        let options = NavigateOptions {
+            max_iterations: DEFAULT_MAX_ITERATIONS,
+            timeout: resolve_nav_timeout(None, conn.app.config.default_nav_timeout_ms)
+                .map_err(CdpErrorObj::from)?,
+            // `Network.getResponseBody` answers with the HTML.
+            contents: Contents {
+                html: network_enabled,
+                text: false,
+            },
+            ..Default::default()
+        };
+        session.tab.navigate_with_options(url, options).await
     } else {
         return Err(CdpErrorObj::invalid_params(format!(
             "unsupported navigation URL scheme: '{url}'"
@@ -472,6 +453,16 @@ pub fn handle_tab_event(conn: &CdpConnState, session: &SessionState, event: CdpE
                 ));
             }
         }
+        CdpEventOut::DocumentOpened { url } => {
+            let loader_id = session.current_loader_id();
+            let frame = build_frame_payload(frame_id, None, &loader_id, &url, None);
+            let params = json!({ "frame": frame });
+            send_page_event(conn, session, "Page.documentOpened", params);
+            send_lifecycle(conn, session, &loader_id, &["init"]);
+        }
+        CdpEventOut::DocumentParsed => {
+            emit_parsed(conn, session, &session.current_loader_id());
+        }
         CdpEventOut::DocumentContentUpdated { url, title } => {
             let loader_id = {
                 let mut g = session.flags.write().unwrap_or_else(|e| e.into_inner());
@@ -481,7 +472,7 @@ pub fn handle_tab_event(conn: &CdpConnState, session: &SessionState, event: CdpE
                 g.current_title = title;
                 g.current_loader_id.clone()
             };
-            emit_post_load_lifecycle(conn, session, &loader_id, false);
+            emit_loaded(conn, session, &loader_id);
         }
         CdpEventOut::FrameStartedLoading { url } => {
             let (loader_id, page_enabled, lifecycle_enabled) = {
@@ -565,6 +556,13 @@ pub fn handle_tab_event(conn: &CdpConnState, session: &SessionState, event: CdpE
                     json!({ "targetInfo": session.target_info_json(true) }),
                 ));
             }
+        }
+        CdpEventOut::TargetCrashed => {
+            conn.send_event(CdpEventMsg::session(
+                sid,
+                "Inspector.targetCrashed",
+                json!({}),
+            ));
         }
         CdpEventOut::NavigatedWithinDocument { url } => {
             let page_enabled = {

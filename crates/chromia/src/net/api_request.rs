@@ -8,6 +8,7 @@ use super::intercept_hooks::{
     HookMeta, check_policy, record_mock_capture, record_network_completion, response_from_mock,
     send_method_over_transport,
 };
+use super::lock::lock;
 use super::policy::{PolicyDecision, ResourceType, validate_header_pair};
 use super::{
     HttpClient, has_header, headers, insert_before_priority, merge_headers, resolve_redirect,
@@ -357,9 +358,9 @@ impl HttpClient {
                 };
 
                 if !has_header(&hdrs, "cookie") {
-                    let jar = self.cookies.lock().await;
-                    if let Some(cookie_str) = jar.cookies_for(&current_url) {
-                        insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
+                    let cookies = lock(&self.cookies).cookies_for(&current_url);
+                    if let Some(cookies) = cookies {
+                        insert_before_priority(&mut hdrs, "cookie".to_string(), cookies);
                     }
                 }
 

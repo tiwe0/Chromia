@@ -9,8 +9,11 @@
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_html_collection;
-use crate::js_runtime::webidl::dom::arena_ops::{replace_children_with_text, with_dom};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
+use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::{try_node_id, wrap_node};
+use crate::js_runtime::webidl::navigation::current_url;
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
 
@@ -27,10 +30,6 @@ const SIMPLE_ELEMENTS: &[SimpleElementSpec] = &[
     SimpleElementSpec {
         id: InterfaceId::HtmlHeadElement,
         attrs: &[],
-    },
-    SimpleElementSpec {
-        id: InterfaceId::HtmlBaseElement,
-        attrs: &[ReflectAttr::url("href"), ReflectAttr::str("target")],
     },
     SimpleElementSpec {
         id: InterfaceId::HtmlBodyElement,
@@ -221,8 +220,41 @@ const SIMPLE_ELEMENTS: &[SimpleElementSpec] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// Custom callbacks for Title, Track, Map, Frame, FencedFrame
+// Custom callbacks for Base, Title, Track, Map, Frame, FencedFrame
 // ---------------------------------------------------------------------------
+
+/// The address in a `<base>` is relative to that of the document, not to what
+/// the `<base>` says.
+fn base_get_href<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(id) = try_node_id(scope, args.this().into()) else {
+        return;
+    };
+    let here = current_url(scope);
+    let href = match with_dom(scope, |dom| get_attr(dom, id, "href")).flatten() {
+        Some(written) => here.join(&written).map_or(written, Into::into),
+        None => here.into(),
+    };
+    if let Some(s) = v8_str(scope, &href) {
+        rv.set(s.into());
+    }
+}
+
+fn base_set_href<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let this = args.this();
+    if let Some(id) = try_node_id(scope, this.into())
+        && let Some(href) = to_rust_string(scope, args.get(0))
+    {
+        set_attribute_internal(scope, this, id, "href", href);
+    }
+}
 
 fn title_get_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -232,7 +264,7 @@ fn title_get_text<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let text = with_dom(scope, |dom| dom.text_content(NodeId::from_raw(id))).unwrap_or_default();
+    let text = with_dom(scope, |dom| dom.child_text(NodeId::from_raw(id))).unwrap_or_default();
     if let Some(s) = v8_str(scope, &text) {
         rv.set(s.into());
     }
@@ -249,7 +281,7 @@ fn title_set_text<'s>(
     let Some(text) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    replace_children_with_text(scope, id, text);
+    set_text(scope, id, text);
 }
 
 fn track_get_ready_state<'s>(
@@ -308,6 +340,12 @@ pub(super) fn install(scope: &mut v8::PinScope) {
             .reflect_attrs(spec.attrs)
             .finish();
     }
+
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::HtmlBaseElement)
+        .inherit(InterfaceId::HtmlElement)
+        .getter_setter("href", base_get_href, base_set_href)
+        .reflect_attrs(&[ReflectAttr::str("target")])
+        .finish();
 
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::HtmlTitleElement)
         .inherit(InterfaceId::HtmlElement)

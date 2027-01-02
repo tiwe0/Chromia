@@ -8,13 +8,15 @@
 use super::{MAX_FETCH_BODY_BYTES, abort_reason_or_default};
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::blob::blob_bytes_and_type;
-use crate::js_runtime::webidl::builder::{get_opt_string, get_prop, to_rust_string, try_get_prop};
+use crate::js_runtime::webidl::builder::{to_rust_string, try_get_prop};
+use crate::js_runtime::webidl::fetch_types::url_to_request;
 use crate::js_runtime::webidl::form_data::{FormDataData, is_blob_value, serialize_multipart};
 use crate::js_runtime::webidl::headers::{
     HeadersData, is_valid_header_name, populate_headers_from_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::url as webidl_url;
+use crate::js_runtime::webidl::window_env::is_worker_realm;
 use deno_core::v8;
 
 /// Structured parse failure converted to a rejected Promise by `fetch_cb`.
@@ -30,30 +32,19 @@ pub(super) enum ParseErr<'s> {
 /// Prepared request payload ready for dispatch.
 pub(super) enum FetchBody<'s> {
     Empty,
-    /// UTF-8 string body (encoded as `"s:<text>"` for `op_fetch`).
-    Text(String),
-    /// Raw binary body (encoded as `"b:<base64>"` for `op_fetch`).
-    Binary(Vec<u8>),
-    /// Async `Promise<ArrayBuffer>` (from a `ReadableStream` or unconsumed
-    /// `Request` input body) that must resolve before invoking `op_fetch`.
+    Bytes(Vec<u8>),
+    /// A promise of the bytes, if they come from a `ReadableStream` or the body of
+    /// another `Request`.
     AsyncArrayBuffer(v8::Local<'s, v8::Promise>),
 }
 
 /// Fully validated, normalized fetch request ready for execution.
 pub(super) struct ParsedFetchRequest<'s> {
     pub(super) url: String,
-    pub(super) scheme: FetchScheme,
     pub(super) method: String,
     pub(super) headers: HeadersData,
     pub(super) body: FetchBody<'s>,
     pub(super) signal: Option<v8::Local<'s, v8::Object>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FetchScheme {
-    Http,
-    Data,
-    Blob,
 }
 
 fn normalize_method(raw: &str) -> Result<String, String> {
@@ -74,61 +65,19 @@ fn normalize_method(raw: &str) -> Result<String, String> {
     }
 }
 
-fn resolve_fetch_url(scope: &mut v8::PinScope, raw: &str) -> Result<(String, FetchScheme), String> {
-    let parsed = if raw.starts_with("http://")
-        || raw.starts_with("https://")
-        || raw.starts_with("data:")
-        || raw.starts_with("blob:")
-    {
-        url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-    } else {
-        let global = scope.get_current_context().global(scope);
-        let mut base_href = get_prop(scope, global, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_opt_string(scope, loc, "href"));
-        if base_href
-            .as_deref()
-            .is_none_or(|s| s.is_empty() || s == "about:blank" || s == "javascript:;")
-        {
-            base_href = get_prop(scope, global, "parent")
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .and_then(|parent| get_prop(scope, parent, "location"))
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .and_then(|loc| get_opt_string(scope, loc, "href"))
-                .filter(|s| !s.is_empty() && s != "about:blank" && s != "javascript:;")
-                .or_else(|| crate::js_runtime::internal_state::base_url(scope));
-        }
-        if let Some(base_str) = base_href.filter(|s| !s.is_empty() && s != "about:blank") {
-            if let Ok(base) = url::Url::parse(&base_str) {
-                if raw.is_empty() {
-                    base
-                } else {
-                    base.join(raw)
-                        .map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-                }
-            } else {
-                url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-            }
-        } else {
-            url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-        }
-    };
+fn resolve_fetch_url(scope: &mut v8::PinScope, raw: &str) -> Result<String, String> {
+    let parsed = url_to_request(scope, raw).map_err(|message| {
+        let place = match is_worker_realm(scope) {
+            true => "WorkerGlobalScope",
+            false => "Window",
+        };
+        format!("Failed to execute 'fetch' on '{place}': {message}")
+    })?;
 
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(
-            "Failed to execute 'fetch': Request cannot be constructed from a URL that includes credentials."
-                .to_string(),
-        );
+    match parsed.scheme() {
+        "http" | "https" | "data" | "blob" => Ok(parsed.into()),
+        _ => Err("Failed to fetch".to_string()),
     }
-
-    let scheme = match parsed.scheme() {
-        "http" | "https" => FetchScheme::Http,
-        "data" => FetchScheme::Data,
-        "blob" => FetchScheme::Blob,
-        _ => return Err("Failed to fetch".to_string()),
-    };
-
-    Ok((parsed.to_string(), scheme))
 }
 
 fn read_opt_str_once<'s>(
@@ -155,7 +104,7 @@ fn validate_enum<'s>(val: &str, allowed: &[&str], field: &str) -> Result<(), Par
     }
 }
 
-fn copy_array_buffer_bytes(
+pub(super) fn copy_array_buffer_bytes(
     scope: &mut v8::PinScope,
     ab: v8::Local<v8::ArrayBuffer>,
 ) -> Result<Vec<u8>, String> {
@@ -257,18 +206,18 @@ fn extract_fetch_body<'s>(
             )));
         }
         return Ok((
-            FetchBody::Text(s),
+            FetchBody::Bytes(s.into_bytes()),
             Some("text/plain;charset=UTF-8".to_string()),
             false,
         ));
     }
     if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(val) {
         let bytes = copy_array_buffer_bytes(scope, ab).map_err(ParseErr::TypeError)?;
-        return Ok((FetchBody::Binary(bytes), None, false));
+        return Ok((FetchBody::Bytes(bytes), None, false));
     }
     if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(val) {
         let bytes = copy_view_bytes(scope, view).map_err(ParseErr::TypeError)?;
-        return Ok((FetchBody::Binary(bytes), None, false));
+        return Ok((FetchBody::Bytes(bytes), None, false));
     }
     if let Some(fd_rc) = WebIdlStore::clone_rc::<FormDataData>(scope, val, InterfaceId::FormData) {
         let fd_obj = v8::Local::<v8::Object>::try_from(val).map_err(|_| ParseErr::JsThrown)?;
@@ -283,7 +232,7 @@ fn extract_fetch_body<'s>(
         }
         // Chrome always overrides any caller-supplied Content-Type for FormData
         // with the generated multipart boundary.
-        return Ok((FetchBody::Binary(bytes), Some(ct), true));
+        return Ok((FetchBody::Bytes(bytes), Some(ct), true));
     }
     if is_blob_value(scope, val) {
         let (bytes, mime) = blob_bytes_and_type(scope, val).unwrap_or_default();
@@ -293,7 +242,7 @@ fn extract_fetch_body<'s>(
             )));
         }
         let ct = if mime.is_empty() { None } else { Some(mime) };
-        return Ok((FetchBody::Binary(bytes), ct, false));
+        return Ok((FetchBody::Bytes(bytes), ct, false));
     }
     if WebIdlStore::is_instance(scope, val, InterfaceId::UrlSearchParams) {
         let s = to_rust_string(scope, val).ok_or(ParseErr::JsThrown)?;
@@ -303,7 +252,7 @@ fn extract_fetch_body<'s>(
             )));
         }
         return Ok((
-            FetchBody::Text(s),
+            FetchBody::Bytes(s.into_bytes()),
             Some("application/x-www-form-urlencoded;charset=UTF-8".to_string()),
             false,
         ));
@@ -320,7 +269,7 @@ fn extract_fetch_body<'s>(
         )));
     }
     Ok((
-        FetchBody::Text(s),
+        FetchBody::Bytes(s.into_bytes()),
         Some("text/plain;charset=UTF-8".to_string()),
         false,
     ))
@@ -470,15 +419,7 @@ pub(super) fn parse_fetch_args<'s>(
         }
     }
 
-    // Honor pre-aborted `AbortSignal` immediately per Fetch spec.
-    if let Some(sig_obj) = signal
-        && abort::is_aborted(scope, sig_obj.into())
-    {
-        let reason = abort_reason_or_default(scope, sig_obj);
-        return Err(ParseErr::RejectValue(reason));
-    }
-
-    let (url, scheme) = resolve_fetch_url(scope, &raw_url).map_err(ParseErr::TypeError)?;
+    let url = resolve_fetch_url(scope, &raw_url).map_err(ParseErr::TypeError)?;
 
     // Resolve body (either explicit `init.body` or carried over from `Request`).
     let (body, default_ct, force_ct) = if let Some(body_val) = init_body {
@@ -541,54 +482,26 @@ pub(super) fn parse_fetch_args<'s>(
 
     let has_non_empty_body = match &body {
         FetchBody::Empty => false,
-        FetchBody::Text(s) => !s.is_empty(),
-        FetchBody::Binary(b) => !b.is_empty(),
+        FetchBody::Bytes(bytes) => !bytes.is_empty(),
         FetchBody::AsyncArrayBuffer(_) => true,
     };
     if has_non_empty_body && matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
         headers.set_if_absent("content-type", "text/plain;charset=UTF-8");
     }
 
-    // Carry the page's origin as `x-chromia-origin` so the Rust net layer
-    // computes `Sec-Fetch-Site`, `Origin`, and `Referer` identically to Chrome,
-    // and stamp `x-chromia-request-type` authoritatively so page JS cannot spoof
-    // it to bypass `block_resource_types`.
-    let _ = headers.delete("x-chromia-origin");
-    attach_page_origin_header(scope, &mut headers);
-    let _ = headers.set("x-chromia-request-type", "fetch");
+    // Reading the body may have run scripts of the page.
+    if let Some(signal) = signal
+        && abort::is_aborted(scope, signal.into())
+    {
+        let reason = abort_reason_or_default(scope, signal);
+        return Err(ParseErr::RejectValue(reason));
+    }
 
     Ok(ParsedFetchRequest {
         url,
-        scheme,
         method,
         headers,
         body,
         signal,
     })
-}
-
-fn attach_page_origin_header(scope: &mut v8::PinScope, headers: &mut HeadersData) {
-    let global = scope.get_current_context().global(scope);
-    let Some(loc) =
-        get_prop(scope, global, "location").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    if let Some(orig) = get_opt_string(scope, loc, "origin")
-        && !orig.is_empty()
-        && orig != "null"
-    {
-        let _ = headers.set("x-chromia-origin", &orig);
-        return;
-    }
-    if let Some(href) = get_opt_string(scope, loc, "href")
-        && !href.is_empty()
-        && href != "about:blank"
-        && let Ok(parsed) = url::Url::parse(&href)
-    {
-        let orig = parsed.origin().ascii_serialization();
-        if !orig.is_empty() && orig != "null" {
-            let _ = headers.set("x-chromia-origin", &orig);
-        }
-    }
 }

@@ -21,6 +21,11 @@ readme = "README.md"
 name = "chromia-mcp"
 path = "src/main.rs"
 
+[features]
+default = ["pointer-compression"]
+# Smaller heaps, but those of a process share 4 GB.
+pointer-compression = ["chromia/pointer-compression"]
+
 [dependencies]
 chromia = { workspace = true }
 serde_json = { workspace = true }

@@ -3,19 +3,11 @@ use crate::css_selectors::parse_selector_list;
 use crate::dom::node::{Attribute, QualName};
 
 fn el(tag: &str, attrs: &[(&str, &str)]) -> ElementData {
-    ElementData {
-        name: QualName::new(tag),
-        attrs: attrs
-            .iter()
-            .map(|(k, v)| Attribute {
-                name: QualName::new(*k),
-                value: (*v).to_string(),
-            })
-            .collect(),
-        popover_open: false,
-        hovered: false,
-        shadow_root: None,
-    }
+    let attrs = attrs.iter().map(|(k, v)| Attribute {
+        name: QualName::new(*k),
+        value: (*v).to_string(),
+    });
+    ElementData::new(QualName::new(tag), attrs.collect())
 }
 
 fn cls_el(cls: &str) -> ElementData {

@@ -6,7 +6,9 @@
 
 use crate::event_loop::BrowserEventLoop;
 use crate::net::HttpClient;
+use crate::net::lock::lock;
 use crate::page::Page;
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::{PersistedState, origin_key};
 use crate::stealth::StealthProfile;
 use crate::tab_context::TabContextBinding;
@@ -30,7 +32,8 @@ pub(crate) struct NavInitConfig {
     pub(crate) enable_humanize: bool,
     pub(crate) tab_binding: Option<TabContextBinding>,
     pub(crate) before_commit: Option<BeforeCommitHook>,
-    pub(crate) has_spa_wait: bool,
+    /// What the caller waits for.
+    pub(crate) wait: Option<SpaWaitOptions>,
 }
 
 impl NavInitConfig {
@@ -58,8 +61,8 @@ impl NavInitConfig {
         self
     }
 
-    pub(crate) fn with_spa_wait(mut self, has_spa_wait: bool) -> Self {
-        self.has_spa_wait = has_spa_wait;
+    pub(crate) fn with_wait(mut self, wait: Option<&SpaWaitOptions>) -> Self {
+        self.wait = wait.filter(|wait| !wait.is_empty()).cloned();
         self
     }
 }
@@ -171,36 +174,25 @@ impl Page {
         // Heap-allocate the large internal navigation state machine so callers
         // on 2 MiB threads (including `#[tokio::test]` and `tokio::select!`
         // workers) stay well within V8's `IsOnCentralStack()` margin.
-        let mut page = Box::pin(Self::navigate_with_client_internal(
+        let mut outcome = Box::pin(Self::navigate_with_client_internal(
             url,
             profile,
             client,
             initial_state.cloned(),
             max_iterations,
-            NavInitConfig::humanized().with_spa_wait(wait_opts.is_some_and(|o| !o.is_empty())),
+            NavInitConfig::humanized().with_wait(wait_opts),
             Self::default_solvers(),
             nav_budget,
         ))
-        .await?
-        .into_page()?;
-
-        if let Some(opts) = wait_opts.filter(|o| !o.is_empty()) {
-            let wait_budget =
-                crate::page_spa::compute_spa_wait_budget(nav_budget, started_at.elapsed());
-            Box::pin(page.wait_for_spa(opts, wait_budget)).await?;
-        }
-
-        Ok(page)
+        .await?;
+        outcome.wait(wait_opts, nav_budget, started_at).await;
+        outcome.into_page()
     }
 
     /// Export live cookies (from `client`), `localStorage`, and `IndexedDB`
     /// merged with any other-origin entries preserved from initial/imported state.
     pub async fn export_persisted_state(&mut self, client: &HttpClient) -> PersistedState {
-        let cookies = {
-            let cookies_arc = client.cookies();
-            let jar = cookies_arc.lock().await;
-            jar.export_cookies()
-        };
+        let cookies = lock(&client.cookies()).export_cookies();
 
         let mut local_storage = self.persisted_origins.local_storage.clone();
         let mut indexed_db = self.persisted_origins.indexed_db.clone();
@@ -243,7 +235,7 @@ impl Page {
         state: &PersistedState,
     ) -> Result<(), deno_core::error::AnyError> {
         restore_initial_cookies(client, Some(state)).await;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        self.event_loop.runtime_mut().set_http_client(client);
         sync_js_cookies_from_client(&mut self.event_loop, client, &self.url).await;
 
         self.persisted_origins = state.clone();
@@ -277,7 +269,7 @@ pub(crate) async fn restore_initial_cookies(
     if let Some(state) = initial_state
         && !state.cookies.is_empty()
     {
-        client.cookies().lock().await.import_cookies(&state.cookies);
+        lock(&client.cookies()).import_cookies(&state.cookies);
     }
 }
 
@@ -292,9 +284,8 @@ pub(crate) async fn sync_js_cookies_from_client(
 ) {
     let mut cookie_map: HashMap<String, String> = HashMap::new();
     if let Ok(parsed) = url::Url::parse(url) {
-        let cookies_arc = client.cookies();
-        let jar = cookies_arc.lock().await;
-        if let Some(raw) = jar.js_cookies_for(&parsed) {
+        let cookies = lock(&client.cookies()).js_cookies_for(&parsed);
+        if let Some(raw) = cookies {
             for pair in raw.split(';') {
                 if let Some((k, v)) = pair.split_once('=') {
                     let k = k.trim();

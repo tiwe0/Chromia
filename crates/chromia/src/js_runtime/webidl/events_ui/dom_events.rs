@@ -11,7 +11,7 @@
 //! - `BeforeUnloadEvent` (illegal constructor)
 
 use super::shared::{
-    get_priv_bool, get_priv_f64, get_priv_nullable, get_priv_str, parse_ctor_args,
+    get_priv_bool, get_priv_f64, get_priv_nullable, get_priv_str, new_event_of, parse_ctor_args,
     parse_event_init_flags, set_priv_bool, set_priv_f64, set_priv_str, try_get_opt_finite_f64,
     validate_interface_opt, validate_object_opt, wrap_event_state,
 };
@@ -314,6 +314,18 @@ fn hash_change_event_ctor<'s>(
     );
 }
 
+/// The event for a page whose address has got another fragment.
+pub(crate) fn new_hash_change_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    old_url: &str,
+    new_url: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let event = new_event_of(scope, InterfaceId::HashChangeEvent, "hashchange")?;
+    set_priv_str(scope, event, PRIV_HASH_OLD, old_url);
+    set_priv_str(scope, event, PRIV_HASH_NEW, new_url);
+    Some(event)
+}
+
 fn hash_get_old_url<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -373,6 +385,17 @@ fn pop_state_event_ctor<'s>(
         cancelable,
         composed,
     );
+}
+
+/// The event for a page whose current history entry is another one, with `state`.
+pub(crate) fn new_pop_state_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let event = new_event_of(scope, InterfaceId::PopStateEvent, "popstate")?;
+    set_private(scope, event, PRIV_POP_STATE, state);
+    set_priv_bool(scope, event, PRIV_POP_UA_TRANS, false);
+    Some(event)
 }
 
 fn pop_get_state<'s>(

@@ -6,7 +6,7 @@ use deno_core::v8;
 
 use super::OP_WORKER_SELF_URL;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, set_private, throw_type_error, v8_str,
+    InterfaceBuilder, get_private, illegal_constructor_cb, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
 
@@ -132,6 +132,13 @@ pub(super) fn ensure_worker_location<'s>(
     Some(loc)
 }
 
+/// What `location.href` is in the worker of `scope`.
+pub(crate) fn href_of_worker(scope: &mut v8::PinScope) -> Option<String> {
+    let location = ensure_worker_location(scope)?;
+    let href = |state: &WorkerLocationState| state.href.clone();
+    WebIdlStore::with_state(scope, location.into(), InterfaceId::WorkerLocation, href)
+}
+
 pub(super) fn install_worker_location(scope: &mut v8::PinScope) {
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::WorkerLocation)
         .getter("href", wl_href)
@@ -151,23 +158,17 @@ pub(super) fn install_worker_location(scope: &mut v8::PinScope) {
 // Unchecked template builders for Worker global scope interfaces
 // ---------------------------------------------------------------------------
 
-fn illegal_ctor_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(scope, "Illegal constructor");
-}
-
 pub(super) fn new_scope_template<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     id: InterfaceId,
     parent: InterfaceId,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let tmpl = v8::FunctionTemplate::builder(illegal_ctor_cb)
+    let name = v8_str(scope, id.name());
+    let tmpl = v8::FunctionTemplate::builder(illegal_constructor_cb)
         .length(0)
+        .data(name.map_or_else(|| v8::undefined(scope).into(), Into::into))
         .build(scope);
-    if let Some(n) = v8_str(scope, id.name()) {
+    if let Some(n) = name {
         tmpl.set_class_name(n);
         let tag_sym = v8::Symbol::get_to_string_tag(scope);
         tmpl.prototype_template(scope).set_with_attr(

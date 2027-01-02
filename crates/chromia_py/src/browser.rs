@@ -16,7 +16,7 @@ use crate::browser_interact::{
     exec_new_tab_args, exec_save_state, exec_tab_lookup, exec_tabs,
 };
 use crate::browser_network;
-use crate::convert::serialize_to_py;
+use crate::convert::{build_navigate_options, build_spa_wait, serialize_to_py};
 use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
 use crate::locator::LocatorCtx;
 use crate::locator_pymethods::impl_pymethods_with_locator;
@@ -87,7 +87,7 @@ impl_pymethods_with_locator!(Browser {
     }
 
     /// Navigate the active tab to `url` and return a [`Page`] bound to that tab.
-    #[pyo3(signature = (url, max_iterations=5, *, timeout_ms=None, wait_for_selector=None, wait_for_function=None, wait_for_network_idle_ms=None, network_idle_max_inflight=None))]
+    #[pyo3(signature = (url, max_iterations=5, *, timeout_ms=None, wait_for_selector=None, wait_for_function=None, wait_for_network_idle_ms=None, network_idle_max_inflight=None, include_html=true, include_text=true))]
     fn navigate(
         &self,
         py: Python<'_>,
@@ -98,18 +98,18 @@ impl_pymethods_with_locator!(Browser {
         wait_for_function: Option<String>,
         wait_for_network_idle_ms: Option<u64>,
         network_idle_max_inflight: Option<usize>,
+        include_html: bool,
+        include_text: bool,
     ) -> PyResult<Page> {
-        exec_active_navigate(
-            py,
-            &self.session,
-            url,
-            max_iterations,
-            timeout_ms,
+        let wait = build_spa_wait(
             wait_for_selector,
             wait_for_function,
             wait_for_network_idle_ms,
             network_idle_max_inflight,
-        )
+        );
+        let options =
+            build_navigate_options(max_iterations, timeout_ms, wait, include_html, include_text)?;
+        exec_active_navigate(py, &self.session, url, options)
     }
 
     /// Evaluate JavaScript in the active tab.

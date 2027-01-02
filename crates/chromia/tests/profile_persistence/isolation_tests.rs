@@ -108,7 +108,7 @@ async fn isolated_document_cookie_does_not_leak_to_shared_session() {
     shared_session()
         .cookies
         .lock()
-        .await
+        .unwrap()
         .clear_for_domain("127.0.0.1");
 
     let profile = presets::chrome_160_windows();
@@ -131,7 +131,7 @@ async fn isolated_document_cookie_does_not_leak_to_shared_session() {
     let shared_cookies = shared_session()
         .cookies
         .lock()
-        .await
+        .unwrap()
         .cookies_for(&target_url)
         .unwrap_or_default();
     assert!(
@@ -231,7 +231,7 @@ async fn isolated_es_module_and_sync_xhr_use_isolated_client_not_shared_session(
     let base_parsed = Url::parse(&format!("{base_url}/")).unwrap();
 
     // Seed a decoy cookie in global shared_session() that an isolated instance must NEVER send.
-    shared_session().cookies.lock().await.set_cookies(
+    shared_session().cookies.lock().unwrap().set_cookies(
         &base_parsed,
         &["global_decoy=MUST_NOT_LEAK; Path=/".to_string()],
     );
@@ -270,6 +270,6 @@ async fn isolated_es_module_and_sync_xhr_use_isolated_client_not_shared_session(
     shared_session()
         .cookies
         .lock()
-        .await
+        .unwrap()
         .clear_for_domain("127.0.0.1");
 }

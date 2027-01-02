@@ -2,251 +2,48 @@
 //! timer scheduling, requestAnimationFrame, and idle detection.
 
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::internal_state::{with_op_state, with_op_state_mut};
+use crate::v8_deadline::{self, DEFAULT_LIMIT, V8ActionGuard};
 use std::time::{Duration, Instant};
 
-// ---------------------------------------------------------------------------
-// PROFILER (env-gated, near-zero overhead when disabled)
-// ---------------------------------------------------------------------------
-//
-// Enable with `CHROMIA_EVENT_LOOP_PROFILE=1`. When active, every
-// `run_until_idle` invocation captures per-tick wall-clock plus the
-// deno_core RuntimeActivity snapshot (pending async ops, timers, intervals,
-// resources) and dumps a histogram + per-tick CSV to stderr at exit.
-//
-// Used to root-cause SPA hydration timeouts where the page body remains
-// near-empty after the nav budget elapses.
+pub(crate) mod evaluate;
+mod profile;
+mod wait;
 
-#[derive(Clone, Copy, Default, Debug)]
-struct TickRow {
-    tick: u32,
-    wall_us: u64,           // tick wall-clock duration (microseconds)
-    pending_async_ops: u32, // in-flight ops (op_fetch, op_sleep, ...)
-    pending_timers: u32,    // setTimeout entries
-    pending_intervals: u32, // setInterval entries
-    pending_resources: u32, // open ResourceTable handles
-    timed_out: bool,        // tick hit its 100ms slice ceiling without idling
-}
+use profile::{OP_NAME_TOTALS, TickRow, capture_pending, dump_profile, profile_enabled};
+use wait::woken;
 
-#[inline(always)]
-fn profile_enabled() -> bool {
-    // Cached after first call — env var lookups are syscalls on every tick
-    // when nested in run_until_idle, which would itself perturb the timing
-    // we're measuring. Read once per process.
-    use std::sync::OnceLock;
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        matches!(
-            std::env::var("CHROMIA_EVENT_LOOP_PROFILE").as_deref(),
-            Ok("1") | Ok("true") | Ok("yes")
-        )
-    })
-}
+/// How long a script may still run when the time for the event loop is over. One
+/// that never ends would keep the page and a core for ever.
+const LAST_SCRIPT: Duration = Duration::from_secs(10);
 
-/// Per-op-name aggregate so the profile dump can name the dominant op.
-/// Stored in a thread-local because dump_profile takes only `rows` and we
-/// don't want to bloat TickRow with a HashMap. Reset at start of each
-/// `run_until_idle` invocation.
-type OpNameMap = std::collections::HashMap<&'static str, u64>;
+/// The same where a caller cannot wait for longer. Ending a script in the middle
+/// of its work could break the page.
+const GRACE: Duration = Duration::from_millis(250);
 
-thread_local! {
-    static OP_NAME_TOTALS: std::cell::RefCell<OpNameMap> =
-        std::cell::RefCell::new(OpNameMap::new());
-}
+/// How long the event loop goes on before it looks around.
+const TURN: Duration = Duration::from_millis(100);
 
-/// Capture the current pending-task counts from the underlying deno_core
-/// runtime. Cheap-ish: walks 3-4 small Vecs and clones the activity
-/// snapshot. Only called when profiling is enabled.
-fn capture_pending(runtime: &mut BrowserJsRuntime) -> (u32, u32, u32, u32) {
-    use deno_core::stats::{RuntimeActivity, RuntimeActivityStatsFilter};
-    let factory = runtime.inner().runtime_activity_stats_factory();
-    let stats = factory.capture(&RuntimeActivityStatsFilter::all());
-    let snap = stats.dump();
-    let mut ops = 0u32;
-    let mut timers = 0u32;
-    let mut intervals = 0u32;
-    let mut resources = 0u32;
-    OP_NAME_TOTALS.with(|m| {
-        let mut m = m.borrow_mut();
-        for a in snap.active.iter() {
-            match a {
-                RuntimeActivity::AsyncOp(_, _, name) => {
-                    ops += 1;
-                    *m.entry(*name).or_insert(0) += 1;
-                }
-                RuntimeActivity::Timer(..) => timers += 1,
-                RuntimeActivity::Interval(..) => intervals += 1,
-                RuntimeActivity::Resource(..) => resources += 1,
-            }
-        }
-    });
-    (ops, timers, intervals, resources)
-}
+/// The same while the page waits for nothing.
+const QUIET_TURN: Duration = Duration::from_millis(10);
 
-/// Pretty-print a sequence of `TickRow`s to stderr as a profile dump.
-/// Sections: header, top-N slowest ticks, growth check (quadratic
-/// detector), and CSV tail for offline analysis.
-fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reason: IdleReason) {
-    use std::io::Write;
-    let stderr = std::io::stderr();
-    let mut w = stderr.lock();
-
-    let _ = writeln!(w, "\n========== CHROMIA EVENT-LOOP PROFILE ==========");
-    let _ = writeln!(w, "label              : {}", label);
-    let _ = writeln!(w, "reason             : {:?}", reason);
-    let _ = writeln!(w, "total wall (ms)    : {}", total.as_millis());
-    let _ = writeln!(w, "ticks              : {}", rows.len());
-    if rows.is_empty() {
-        let _ = writeln!(w, "(no ticks recorded — instantaneous idle)");
-        let _ = writeln!(w, "================================================\n");
-        return;
-    }
-
-    let total_us: u64 = rows.iter().map(|r| r.wall_us).sum();
-    let timed_out: usize = rows.iter().filter(|r| r.timed_out).count();
-    let max_tick = rows.iter().max_by_key(|r| r.wall_us).copied().unwrap();
-    let avg_us = total_us / rows.len() as u64;
-
-    let _ = writeln!(w, "total tick us      : {}", total_us);
-    let _ = writeln!(w, "avg tick us        : {}", avg_us);
-    let _ = writeln!(w, "ticks-timed-out    : {}", timed_out);
-    let _ = writeln!(
-        w,
-        "max tick           : #{} {}us pending(ops={}, timers={}, intervals={}, res={})",
-        max_tick.tick,
-        max_tick.wall_us,
-        max_tick.pending_async_ops,
-        max_tick.pending_timers,
-        max_tick.pending_intervals,
-        max_tick.pending_resources,
-    );
-
-    // Top-10 slowest ticks
-    let mut sorted = rows.to_vec();
-    sorted.sort_unstable_by_key(|r| std::cmp::Reverse(r.wall_us));
-    let _ = writeln!(w, "\n--- top-10 slowest ticks ---");
-    let _ = writeln!(
-        w,
-        "  tick   wall_us  ops  timers  intervals  res  timed_out"
-    );
-    for r in sorted.iter().take(10) {
-        let _ = writeln!(
-            w,
-            "  {:5}  {:>7}  {:>3}  {:>6}  {:>9}  {:>3}  {}",
-            r.tick,
-            r.wall_us,
-            r.pending_async_ops,
-            r.pending_timers,
-            r.pending_intervals,
-            r.pending_resources,
-            r.timed_out,
-        );
-    }
-
-    // Pending-task histogram across all ticks
-    let max_ops = rows.iter().map(|r| r.pending_async_ops).max().unwrap_or(0);
-    let max_timers = rows.iter().map(|r| r.pending_timers).max().unwrap_or(0);
-    let max_intervals = rows.iter().map(|r| r.pending_intervals).max().unwrap_or(0);
-    let final_row = rows.last().copied().unwrap();
-    let _ = writeln!(w, "\n--- pending-task envelope ---");
-    let _ = writeln!(w, "  max async-ops   : {}", max_ops);
-    let _ = writeln!(w, "  max timers      : {}", max_timers);
-    let _ = writeln!(w, "  max intervals   : {}", max_intervals);
-    let _ = writeln!(
-        w,
-        "  final pending   : ops={} timers={} intervals={} res={}",
-        final_row.pending_async_ops,
-        final_row.pending_timers,
-        final_row.pending_intervals,
-        final_row.pending_resources,
-    );
-
-    // Quadratic / monotonic-growth detector. We chunk into quartiles and
-    // compare avg pending counts per quartile — if Q4 > 4 × Q1 it's a
-    // strong sign of unbounded accumulation (Promise.then bombs,
-    // MutationObserver flooding, runaway IntersectionObserver, ...).
-    let n = rows.len();
-    if n >= 8 {
-        let q = n / 4;
-        let avg_ops = |slice: &[TickRow]| -> f64 {
-            slice
-                .iter()
-                .map(|r| r.pending_async_ops as u64)
-                .sum::<u64>() as f64
-                / slice.len() as f64
-        };
-        let avg_t = |slice: &[TickRow]| -> f64 {
-            slice.iter().map(|r| r.pending_timers as u64).sum::<u64>() as f64 / slice.len() as f64
-        };
-        let q1_ops = avg_ops(&rows[..q]);
-        let q4_ops = avg_ops(&rows[n - q..]);
-        let q1_t = avg_t(&rows[..q]);
-        let q4_t = avg_t(&rows[n - q..]);
-        let _ = writeln!(w, "\n--- growth detector (quartile averages) ---");
-        let _ = writeln!(
-            w,
-            "  ops    Q1={:.1}  Q4={:.1}  ratio={:.2}x",
-            q1_ops,
-            q4_ops,
-            if q1_ops > 0.0 { q4_ops / q1_ops } else { 0.0 }
-        );
-        let _ = writeln!(
-            w,
-            "  timers Q1={:.1}  Q4={:.1}  ratio={:.2}x",
-            q1_t,
-            q4_t,
-            if q1_t > 0.0 { q4_t / q1_t } else { 0.0 }
-        );
-        if (q1_ops > 0.0 && q4_ops / q1_ops > 4.0) || (q1_t > 0.0 && q4_t / q1_t > 4.0) {
-            let _ = writeln!(
-                w,
-                "  WARNING: pending-task count > 4x growth Q1→Q4 — likely runaway scheduler"
-            );
-        }
-    }
-
-    // Top op names — names of the ops that were observed pending across
-    // all ticks (counts are sum of "snapshot pending count" — i.e. an op
-    // that stayed pending for N ticks contributes N). High-count names
-    // identify the chain that's keeping is_pending=true.
-    OP_NAME_TOTALS.with(|m| {
-        let m = m.borrow();
-        if !m.is_empty() {
-            let mut v: Vec<(&&'static str, &u64)> = m.iter().collect();
-            v.sort_unstable_by_key(|(_, c)| std::cmp::Reverse(**c));
-            let _ = writeln!(
-                w,
-                "\n--- pending-op name breakdown (sum of per-tick pending counts) ---"
-            );
-            for (name, count) in v.iter().take(15) {
-                let _ = writeln!(w, "  {:>8}  {}", count, name);
-            }
-        }
-    });
-
-    // CSV tail for offline crunching (paste into a spreadsheet / Pandas).
-    let _ = writeln!(
-        w,
-        "\n--- per-tick CSV (tick,wall_us,ops,timers,intervals,res,timed_out) ---"
-    );
-    for r in rows.iter() {
-        let _ = writeln!(
-            w,
-            "EL-CSV,{},{},{},{},{},{},{}",
-            r.tick,
-            r.wall_us,
-            r.pending_async_ops,
-            r.pending_timers,
-            r.pending_intervals,
-            r.pending_resources,
-            if r.timed_out { 1 } else { 0 },
-        );
-    }
-    let _ = writeln!(w, "================================================\n");
+/// The Tokio runtime of a thread that runs the scripts of a page or a worker.
+pub(crate) fn runtime_of_thread() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        // By default there is room for 1,024 events, which takes 32 KB.
+        .max_io_events_per_tick(64)
+        .build()
 }
 
 /// The browser event loop. Drives JS execution, timers, and async ops.
 pub struct BrowserEventLoop {
     runtime: BrowserJsRuntime,
+    /// Whether the last run ended because nothing was left to do.
+    came_to_rest: bool,
+    /// [`LAST_SCRIPT`], or [`GRACE`] once a script had to be ended. The next one
+    /// of this page may never end either, such as the callback of an interval.
+    patience: Duration,
 }
 
 /// Why the event loop stopped.
@@ -260,13 +57,45 @@ pub enum IdleReason {
 
 impl BrowserEventLoop {
     pub fn new(runtime: BrowserJsRuntime) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            came_to_rest: true,
+            patience: LAST_SCRIPT,
+        }
+    }
+
+    /// Whether nothing can happen in this page any more without input: it has no
+    /// timer, no request and no other operation under way, not even one that
+    /// [`Self::run_until_idle`] does not wait for.
+    pub fn is_settled(&mut self) -> bool {
+        let (ops, timers, _) = capture_pending(&mut self.runtime);
+        ops + timers == 0
+    }
+
+    /// Whether a request is under way, however old, or anything else that the
+    /// page hears of when it is done.
+    pub(crate) fn waits_for_answers(&mut self) -> bool {
+        capture_pending(&mut self.runtime).0 > 0
+    }
+
+    /// Whether the last [`Self::run_until_idle`] did not have to give up.
+    pub(crate) fn came_to_rest(&self) -> bool {
+        self.came_to_rest
     }
 
     /// Run the event loop until idle, timeout, or a JS-triggered navigation.
     ///
-    /// "Idle" means deno_core's event loop has no more pending work
-    /// (no timers, no unresolved promises, no pending async ops).
+    /// "Idle" means that no task is due and that nothing is under way for which a
+    /// page that loads waits: no timer that is due soon (see
+    /// [`crate::js_runtime::webidl::timers`]), no request and no module, unless it
+    /// takes long.
+    ///
+    /// An uncaught error ends the callback that throws it, and nothing else.
+    /// Errors are logged, and one is returned only if the scripts of the page
+    /// have been stopped.
+    ///
+    /// A script that runs on for more than ten seconds after `timeout` is ended,
+    /// and the next ones earlier.
     ///
     /// **Nav short-circuit (gap: challenge-vendor 5-second retry window):** if JS
     /// sets `globalThis.__pendingNavigation` (via `location.href = ...`,
@@ -283,6 +112,34 @@ impl BrowserEventLoop {
     /// full `timeout` ceiling before the next iteration fired the retry
     /// — easily blowing past the challenge vendor's ~5-second tolerance.
     pub async fn run_until_idle(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<IdleReason, deno_core::error::AnyError> {
+        let guard = self.guard_after(timeout);
+        let outcome = self.run_turns(timeout).await;
+        self.end_guard(guard);
+        self.came_to_rest = matches!(outcome, Ok(IdleReason::AllWorkDone));
+        outcome
+    }
+
+    /// Ends the scripts that run after `limit`.
+    pub(crate) fn guard(&mut self, limit: Duration) -> V8ActionGuard {
+        V8ActionGuard::new(self.runtime.isolate_handle(), limit)
+    }
+
+    /// Ends the scripts that run on for too long after `time`.
+    fn guard_after(&mut self, time: Duration) -> V8ActionGuard {
+        self.guard(time.saturating_add(self.patience))
+    }
+
+    /// The end of what [`Self::guard_after`] guards.
+    fn end_guard(&mut self, guard: V8ActionGuard) {
+        if guard.finish() {
+            self.patience = GRACE;
+        }
+    }
+
+    async fn run_turns(
         &mut self,
         timeout: Duration,
     ) -> Result<IdleReason, deno_core::error::AnyError> {
@@ -309,22 +166,29 @@ impl BrowserEventLoop {
             Vec::new()
         };
         let mut tick_idx: u32 = 0;
+        let mut has_failed = false;
 
         let outcome: Result<IdleReason, deno_core::error::AnyError> = loop {
             // Check timeout
             if Instant::now() >= deadline {
                 break Ok(IdleReason::Timeout);
             }
+            if let Some(error) = self.runtime.memory_error() {
+                break Err(error);
+            }
 
             // JS-triggered navigation? Drain a short tail and exit.
             if self.runtime.nav_pending() {
                 let tail_deadline = Instant::now() + NAV_TAIL;
                 while Instant::now() < tail_deadline {
-                    let _ = tokio::time::timeout(
+                    let tick = tokio::time::timeout(
                         Duration::from_millis(25),
                         self.runtime.run_event_loop(),
                     )
                     .await;
+                    if matches!(tick, Ok(Ok(()))) {
+                        break; // nothing in flight, waiting would only spin
+                    }
                 }
                 break Ok(IdleReason::AllWorkDone);
             }
@@ -338,7 +202,11 @@ impl BrowserEventLoop {
 
             // Run one event loop tick with a short timeout
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let tick_timeout = remaining.min(Duration::from_millis(100));
+            let turn = match self.runtime.is_busy() {
+                true => TURN,
+                false => QUIET_TURN,
+            };
+            let tick_timeout = remaining.min(turn);
 
             let tick_t0 = if profiling {
                 Some(Instant::now())
@@ -367,13 +235,12 @@ impl BrowserEventLoop {
             // activity snapshot, ~10-50us per call on x.com-class loads.
             if profiling {
                 let elapsed = tick_t0.unwrap().elapsed().as_micros() as u64;
-                let (ops, timers, intervals, resources) = capture_pending(&mut self.runtime);
+                let (ops, timers, resources) = capture_pending(&mut self.runtime);
                 rows.push(TickRow {
                     tick: tick_idx,
                     wall_us: elapsed,
                     pending_async_ops: ops,
                     pending_timers: timers,
-                    pending_intervals: intervals,
                     pending_resources: resources,
                     timed_out: result.is_err(),
                 });
@@ -387,14 +254,28 @@ impl BrowserEventLoop {
                     {
                         continue;
                     }
-                    // Event loop completed all work
-                    break Ok(IdleReason::AllWorkDone);
+                    // Event loop completed all work, unless its scripts were
+                    // stopped for good.
+                    break match self.runtime.memory_error() {
+                        Some(error) => Err(error),
+                        None => Ok(IdleReason::AllWorkDone),
+                    };
                 }
-                Ok(Err(e)) => break Err(e),
+                Ok(Err(error)) => {
+                    self.note_uncaught(&error, !has_failed);
+                    has_failed = true;
+                    if v8_deadline::is_over() {
+                        break Err(error); // as every other script would
+                    }
+                    tokio::task::yield_now().await;
+                }
                 Err(_timeout) => {
-                    // Tick timed out — event loop still has pending work.
-                    // Continue looping (and re-check nav_pending at the top).
-                    continue;
+                    // deno_core counts some things for which nobody waits any more,
+                    // such as an `import()` that is never answered.
+                    const LOOK: Duration = Duration::from_millis(1);
+                    if !self.runtime.is_busy() && !woken(LOOK).await {
+                        break Ok(IdleReason::AllWorkDone);
+                    }
                 }
             }
         };
@@ -410,7 +291,15 @@ impl BrowserEventLoop {
             dump_profile(&label, &rows, total, reason);
         }
 
+        self.after_run();
         outcome
+    }
+
+    /// Keep what the scripts that ran leave for later.
+    fn after_run(&mut self) {
+        self.runtime
+            .with_scope(crate::js_runtime::script_cache::keep_new_code);
+        self.runtime.count_heap();
     }
 
     /// Flush already-ready V8 microtasks, queued cross-tab events, and
@@ -420,6 +309,13 @@ impl BrowserEventLoop {
     /// Returns `Ok(true)` if the event loop drained completely to idle, or
     /// `Ok(false)` if pending async work remains in flight.
     pub async fn drain_ready(&mut self) -> Result<bool, deno_core::error::AnyError> {
+        let guard = self.guard_after(Duration::ZERO);
+        let outcome = self.drain_turns().await;
+        self.end_guard(guard);
+        outcome
+    }
+
+    async fn drain_turns(&mut self) -> Result<bool, deno_core::error::AnyError> {
         if self.runtime.has_pending_cross_tab_events() {
             self.runtime.drain_cross_tab_events();
         }
@@ -443,7 +339,7 @@ impl BrowserEventLoop {
                     }
                     return Ok(!self.runtime.has_pending_cross_tab_events());
                 }
-                Some(Err(e)) => return Err(e),
+                Some(Err(error)) => self.note_uncaught(&error, round == 0),
                 None => {
                     if round == 0 {
                         tokio::task::yield_now().await;
@@ -457,18 +353,63 @@ impl BrowserEventLoop {
         Ok(false)
     }
 
-    /// Execute a script in the runtime.
-    pub fn execute_script(&mut self, code: &str) -> Result<String, deno_core::error::AnyError> {
-        self.runtime.execute_script(code, None)
+    /// An error that no script of the page has caught. The first of a run goes
+    /// to the log, all go to `Page::diagnostics`.
+    fn note_uncaught(&mut self, error: &deno_core::error::AnyError, is_first: bool) {
+        if is_first {
+            tracing::warn!(%error, "Uncaught error in a page");
+        } else {
+            tracing::debug!(%error, "Uncaught error in a page");
+        }
+        let address = self.runtime.address();
+        self.note_failure(address.as_deref().unwrap_or("page"), error);
     }
 
-    /// Execute a script in the runtime with a given source name.
+    /// Take note of an error that ended the script `name`, for
+    /// [`Self::has_failed`] and `Page::diagnostics`.
+    pub(crate) fn note_failure(&mut self, name: &str, error: &dyn std::fmt::Display) {
+        let op_state = self.runtime.op_state();
+        with_op_state_mut(&op_state, |state| state.has_failed = true);
+        #[cfg(feature = "debug")]
+        crate::page_diagnostics::record_script_error(self, name, error);
+        #[cfg(not(feature = "debug"))]
+        let _ = (name, error);
+    }
+
+    /// Whether something went wrong in the scripts of the page, or if they have
+    /// been stopped.
+    pub(crate) fn has_failed(&mut self) -> bool {
+        let op_state = self.runtime.op_state();
+        with_op_state(&op_state, |state| state.has_failed || state.js_terminated) == Some(true)
+    }
+
+    /// Execute a script in the runtime, for at most 30 seconds.
+    pub fn execute_script(&mut self, code: &str) -> Result<String, deno_core::error::AnyError> {
+        self.execute_within(code, None)
+    }
+
+    /// Execute a script in the runtime with a given source name, for at most
+    /// 30 seconds.
     pub fn execute_script_with_name(
         &mut self,
         code: &str,
         name: &str,
     ) -> Result<String, deno_core::error::AnyError> {
-        self.runtime.execute_script(code, Some(name))
+        self.execute_within(code, Some(name))
+    }
+
+    fn execute_within(
+        &mut self,
+        code: &str,
+        name: Option<&str>,
+    ) -> Result<String, deno_core::error::AnyError> {
+        let guard = self.guard(DEFAULT_LIMIT);
+        let result = self.runtime.execute_script(code, name);
+        if guard.finish() {
+            let ended = self.ended("evaluate timed out", DEFAULT_LIMIT);
+            return Err(deno_core::error::AnyError::msg(ended.into_message()));
+        }
+        result
     }
 
     /// P2 — execute an EXTERNAL ES module (`<script type="module" src>`) via the
@@ -643,6 +584,57 @@ mod tests {
             .execute_script("document.querySelector('#output').textContent")
             .unwrap();
         assert_eq!(result, "12");
+    }
+
+    #[tokio::test]
+    async fn goes_on_after_uncaught_errors() {
+        let mut evloop = create_loop();
+        evloop
+            .execute_script(
+                r#"Promise.reject(new Error('a promise'));
+                setTimeout(() => { throw new Error('a timer'); }, 0);
+                setTimeout(() => {
+                    document.querySelector('#output').textContent = 'done';
+                }, 20);"#,
+            )
+            .unwrap();
+        let reason = evloop.run_until_idle(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(reason, IdleReason::AllWorkDone);
+        let output = "document.querySelector('#output').textContent";
+        assert_eq!(evloop.execute_script(output).unwrap(), "done");
+    }
+
+    #[tokio::test]
+    async fn run_for_waits_for_long_timers_without_work() {
+        let mut evloop = create_loop();
+        assert!(evloop.is_settled());
+        let script = "setTimeout(() => { document.title = 'late'; }, 2100)";
+        evloop.execute_script(script).unwrap();
+        // Nothing here keeps the page busy, and yet something will happen.
+        let started = Instant::now();
+        evloop.run_until_idle(Duration::from_secs(5)).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!evloop.is_settled());
+
+        evloop.run_for(Duration::from_millis(2300)).await;
+        assert!(started.elapsed() >= Duration::from_millis(2300));
+        assert_eq!(evloop.execute_script("document.title").unwrap(), "late");
+        assert!(evloop.is_settled());
+    }
+
+    /// Once a deadline has passed, V8 fails every script until somebody allows
+    /// it to go on. Nothing is left to wait for then.
+    #[tokio::test]
+    async fn stops_when_scripts_are_terminated() {
+        let mut evloop = create_loop();
+        evloop
+            .execute_script("(function again() { setTimeout(again, 1); })()")
+            .unwrap();
+        evloop.runtime_mut().isolate_handle().terminate_execution();
+        let started = Instant::now();
+        let outcome = evloop.run_until_idle(Duration::from_secs(5)).await;
+        assert!(outcome.is_err() || started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(1), "{outcome:?}");
     }
 
     #[tokio::test]

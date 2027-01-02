@@ -145,3 +145,93 @@ async fn meta_refresh_sets_pending_navigation() {
     assert_eq!(kind, "assign", "expected kind=assign for meta-refresh");
     assert_eq!(url, "https://target.example/");
 }
+
+/// A page at `https://example.com/a/b?c=1`.
+async fn page_with(body: &str) -> Page {
+    Page::from_html_with_url(
+        &format!("<html><body>{body}</body></html>"),
+        "https://example.com/a/b?c=1",
+        Some(chromia::stealth::presets::chrome_148_ru()),
+    )
+    .await
+    .expect("build page")
+}
+
+#[tokio::test]
+async fn the_address_follows_the_scripts() {
+    let mut page = page_with("").await;
+    assert_eq!(page.url(), "https://example.com/a/b?c=1");
+    for (script, address) in [
+        ("location.hash = '#/x'", "https://example.com/a/b?c=1#/x"),
+        ("history.pushState(0, '', '/d/')", "https://example.com/d/"),
+        (
+            "history.replaceState(0, '', 'e')",
+            "https://example.com/d/e",
+        ),
+        ("location.href = '/f'", "https://example.com/d/e"),
+    ] {
+        page.evaluate(script).unwrap();
+        assert_eq!(page.url(), address, "{script}");
+    }
+    let (url, _) = read_pending_navigation(&mut page);
+    assert_eq!(url, "https://example.com/f");
+}
+
+#[tokio::test]
+async fn an_address_is_relative_to_the_one_that_was_pushed() {
+    let mut page = page_with("").await;
+    let found = page.evaluate(
+        "history.pushState(0, '', '/d/');
+         const link = document.createElement('a');
+         link.href = 'x';
+         [document.URL, document.baseURI, link.href, new Request('x').url].join(' ')",
+    );
+    assert_eq!(
+        found.unwrap(),
+        "https://example.com/d/ https://example.com/d/ https://example.com/d/x \
+         https://example.com/d/x"
+    );
+}
+
+#[tokio::test]
+async fn a_window_that_opens_in_itself_goes_there() {
+    for target in ["_self", "_TOP", "_parent"] {
+        let mut page = page_with("").await;
+        let script = format!("window.open('next', '{target}') === window");
+        assert_eq!(page.evaluate(&script).unwrap(), "true");
+        let (url, _) = read_pending_navigation(&mut page);
+        assert_eq!(url, "https://example.com/a/next", "{target}");
+    }
+}
+
+#[tokio::test]
+async fn a_history_has_fifty_entries() {
+    let mut page = page_with("").await;
+    let found = page
+        .evaluate_with_options(
+            "for (let i = 0; i < 70; i++) history.pushState(i, '', '#' + i);
+             const states = [history.length, history.state];
+             new Promise((done) => {
+                 addEventListener('popstate', (event) => done([...states, event.state].join(' ')));
+                 history.go(-49);
+             })",
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(found.unwrap(), "50 69 20");
+}
+
+/// Advertisements in frames would take the page away.
+#[tokio::test]
+async fn a_frame_does_not_take_the_page_along() {
+    let mut page = page_with(
+        "<iframe srcdoc=\"<script>location.href = 'https://ads.example/'</script>\"></iframe>",
+    )
+    .await;
+    page.evaluate("document.querySelector('iframe').contentWindow.location.reload()")
+        .unwrap();
+    let pending = read_pending_navigation(&mut page);
+    assert_eq!(pending, (String::new(), String::new()));
+    assert!(!page.event_loop().runtime().nav_pending());
+}

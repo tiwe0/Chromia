@@ -6,8 +6,9 @@
 use super::device::new_gpu_device;
 use super::{make_rejected_type_error, profile_gpu_info, profile_preferred_canvas_format};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, make_array_iterator, make_resolved_promise, set_private,
-    set_symbol_iterator_alias, throw_type_error, to_rust_string, try_get_opt_string, v8_str,
+    InterfaceBuilder, get_private, illegal_constructor_cb, make_array_iterator,
+    make_resolved_promise, set_private, throw_type_error, to_rust_string, try_get_opt_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -449,20 +450,14 @@ fn limit_getter_cb<'s>(
     rv.set(args.data());
 }
 
-fn limits_illegal_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(scope, "Illegal constructor");
-}
-
 fn install_supported_limits(scope: &mut v8::PinScope) {
     WebIdlStore::ensure(scope);
-    let tmpl = v8::FunctionTemplate::builder(limits_illegal_ctor)
+    let name = v8_str(scope, "GPUSupportedLimits");
+    let tmpl = v8::FunctionTemplate::builder(illegal_constructor_cb)
         .length(0)
+        .data(name.map_or_else(|| v8::undefined(scope).into(), Into::into))
         .build(scope);
-    if let Some(name) = v8_str(scope, "GPUSupportedLimits") {
+    if let Some(name) = name {
         tmpl.set_class_name(name);
         let tag_sym = v8::Symbol::get_to_string_tag(scope);
         tmpl.prototype_template(scope).set_with_attr(
@@ -611,13 +606,8 @@ fn install_setlike(scope: &mut v8::PinScope, id: InterfaceId) {
         .method("forEach", feat_for_each, 1)
         .method("has", feat_has, 1)
         .method("keys", feat_values, 0)
-        .method("values", feat_values, 0)
+        .iterator_method("values", feat_values)
         .finish();
-}
-
-pub(super) fn wire_setlike_iterators(scope: &mut v8::PinScope) {
-    set_symbol_iterator_alias(scope, InterfaceId::GpuSupportedFeatures, "values");
-    set_symbol_iterator_alias(scope, InterfaceId::WgslLanguageFeatures, "values");
 }
 
 pub(super) fn install(scope: &mut v8::PinScope) {
@@ -644,5 +634,4 @@ pub(super) fn install(scope: &mut v8::PinScope) {
     install_supported_limits(scope);
     install_setlike(scope, InterfaceId::GpuSupportedFeatures);
     install_setlike(scope, InterfaceId::WgslLanguageFeatures);
-    wire_setlike_iterators(scope);
 }

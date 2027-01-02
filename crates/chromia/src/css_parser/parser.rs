@@ -1,37 +1,49 @@
+use std::collections::HashMap;
+use std::iter;
+
+use crate::css_parser::MAX_NESTING;
 use crate::css_parser::ast::*;
 use crate::css_parser::error::ParseError;
 use crate::css_parser::source::SourceLocation;
 use crate::css_parser::token::{Token, TokenKind};
 use crate::css_parser::tokenizer::Tokenizer;
 
-/// CSS parser. Buffers all tokens for nesting disambiguation.
+/// CSS parser. Keeps the tokens of the rule or declaration that it reads: what
+/// looks like a declaration can turn out to be a rule, and is read again then.
 pub struct Parser<'a> {
+    input: &'a str,
+    tokenizer: Tokenizer<'a>,
+    /// The tokens that are kept, among them always the one at `pos`.
     tokens: Vec<Token<'a>>,
     pos: usize,
+    /// How many tokens were before those.
+    forgotten: usize,
+    /// How many brackets around the current token are open.
+    nesting: usize,
+    /// Where blocks that begin with `{` end, counted in all tokens.
+    ends_of_blocks: HashMap<usize, usize>,
     errors: Vec<ParseError>,
 }
 
 impl<'a> Parser<'a> {
     fn new(input: &'a str) -> Self {
-        let tokens: Vec<Token<'a>> = {
-            let mut tokenizer = Tokenizer::new(input);
-            let mut tokens = Vec::new();
-            loop {
-                let token = tokenizer.next_token();
-                let is_eof = token.kind == TokenKind::Eof;
-                tokens.push(token);
-                if is_eof {
-                    break;
-                }
-            }
-            tokens
-        };
-
+        let mut tokenizer = Tokenizer::new(input);
         Self {
-            tokens,
+            input,
+            tokens: vec![tokenizer.next_token()],
+            tokenizer,
             pos: 0,
+            forgotten: 0,
+            nesting: 0,
+            ends_of_blocks: HashMap::new(),
             errors: Vec::new(),
         }
+    }
+
+    /// The rules of a style sheet, each of which is read when it is asked for.
+    pub(crate) fn rules(input: &'a str) -> impl Iterator<Item = Rule<'a>> {
+        let mut parser = Self::new(input);
+        iter::from_fn(move || parser.next_rule(true))
     }
 
     /// Parse a complete stylesheet (§5.3.3).
@@ -54,7 +66,7 @@ impl<'a> Parser<'a> {
     // --- Token access ---
 
     fn current(&self) -> &Token<'a> {
-        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+        &self.tokens[self.pos]
     }
 
     fn current_kind(&self) -> &TokenKind<'a> {
@@ -65,12 +77,30 @@ impl<'a> Parser<'a> {
         self.current().loc
     }
 
-    fn advance(&mut self) -> &Token<'a> {
-        let token = &self.tokens[self.pos.min(self.tokens.len() - 1)];
-        if self.pos < self.tokens.len() {
+    /// Go on to the next token. Behind the last one, `Eof`, there is none.
+    fn advance(&mut self) {
+        if !self.is_eof() {
             self.pos += 1;
+            self.token_at(self.pos);
         }
-        token
+    }
+
+    /// One of the tokens that are kept or are still to come.
+    fn token_at(&mut self, place: usize) -> &TokenKind<'a> {
+        while self.tokens.len() <= place {
+            self.tokens.push(self.tokenizer.next_token());
+        }
+        &self.tokens[place].kind
+    }
+
+    /// Forget the tokens before the current one, where a rule or a declaration
+    /// begins. Not while many are left behind it: to move those takes time.
+    fn forget_passed(&mut self) {
+        if self.pos > self.tokens.len() / 2 {
+            self.tokens.drain(..self.pos);
+            self.forgotten += self.pos;
+            self.pos = 0;
+        }
     }
 
     fn is_eof(&self) -> bool {
@@ -83,35 +113,135 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// What is written between the token at `start` and the current one.
+    fn text_since(&self, start: SourceLocation) -> &'a str {
+        &self.input[start.offset..self.current_location().offset]
+    }
+
+    /// Pass the bracket that opens here, `read` what is inside of it, and pass
+    /// the one that closes it. Too far down nothing is read.
+    fn nested<T: Default>(&mut self, read: impl FnOnce(&mut Self, &TokenKind<'a>) -> T) -> T {
+        let Some(closing) = closing_bracket(self.current_kind()) else {
+            return T::default();
+        };
+        self.advance();
+        let inside = if self.nesting < MAX_NESTING {
+            self.nesting += 1;
+            let inside = read(self, &closing);
+            self.nesting -= 1;
+            inside
+        } else {
+            self.skip_to(&closing);
+            T::default()
+        };
+        if *self.current_kind() == closing {
+            self.advance();
+        }
+        inside
+    }
+
+    /// Pass everything up to `closing`, the end of the bracket around it.
+    fn skip_to(&mut self, closing: &TokenKind<'a>) {
+        let mut open = Vec::new();
+        while !self.is_eof() {
+            if self.current_kind() == open.last().unwrap_or(closing) {
+                if open.pop().is_none() {
+                    return;
+                }
+            } else {
+                open.extend(closing_bracket(self.current_kind()));
+            }
+            self.advance();
+        }
+    }
+
+    /// Pass a component value without keeping it.
+    fn skip_component_value(&mut self) {
+        let closing = closing_bracket(self.current_kind());
+        self.advance();
+        if let Some(closing) = closing {
+            self.skip_to(&closing);
+            self.advance();
+        }
+    }
+
+    /// Whether the block that begins here is the last thing in a declaration.
+    fn ends_with_block(&mut self) -> bool {
+        let mut behind = self.end_of_block() + 1;
+        while self.token_at(behind).is_whitespace() {
+            behind += 1;
+        }
+        matches!(
+            self.token_at(behind),
+            TokenKind::Semicolon | TokenKind::CloseCurly | TokenKind::Eof
+        )
+    }
+
+    /// The place of the `}` that closes the block that begins here, or of the end
+    /// of the input. Notes where the blocks in it end as well: to look for the end
+    /// of each anew would take long if they lie in each other.
+    fn end_of_block(&mut self) -> usize {
+        if let Some(end) = self.ends_of_blocks.get(&(self.forgotten + self.pos)) {
+            return end - self.forgotten;
+        }
+        let mut open = Vec::new();
+        let mut place = self.pos;
+        loop {
+            let kind = *self.token_at(place);
+            let place_in_all = self.forgotten + place;
+            if let Some(closing) = closing_bracket(&kind) {
+                open.push((place_in_all, closing));
+            } else if kind == TokenKind::Eof {
+                let unclosed = open.drain(..).map(|(start, _)| (start, place_in_all));
+                self.ends_of_blocks.extend(unclosed);
+            } else if let Some((start, _)) = open.pop_if(|(_, closing)| *closing == kind) {
+                self.ends_of_blocks.insert(start, place_in_all);
+            }
+            if open.is_empty() {
+                return place;
+            }
+            place += 1;
+        }
+    }
+
     // --- Parsing algorithms (§5.4) ---
 
     /// Consume a list of rules (§5.4.1).
     fn consume_rule_list(&mut self, top_level: bool) -> Vec<Rule<'a>> {
-        let mut rules = Vec::new();
+        iter::from_fn(|| self.next_rule(top_level)).collect()
+    }
+
+    /// Consume the next rule of such a list, if there is one.
+    fn next_rule(&mut self, top_level: bool) -> Option<Rule<'a>> {
         loop {
             self.skip_whitespace();
-            match self.current_kind() {
-                TokenKind::Eof => return rules,
-                TokenKind::CloseCurly => return rules,
-                TokenKind::AtKeyword(_) => {
-                    if let Some(rule) = self.consume_at_rule() {
-                        rules.push(Rule::At(rule));
-                    }
-                }
+            self.forget_passed();
+            let rule = match self.current_kind() {
+                TokenKind::Eof => return None,
+                TokenKind::CloseCurly if !top_level => return None,
+                TokenKind::AtKeyword(_) => self.consume_at_rule(!top_level).map(Rule::At),
                 TokenKind::Cdo | TokenKind::Cdc if top_level => {
                     self.advance();
+                    None
                 }
                 _ => {
-                    if let Some(rule) = self.consume_qualified_rule() {
-                        rules.push(Rule::Qualified(rule));
-                    }
+                    let around = if top_level {
+                        Around::Sheet
+                    } else {
+                        Around::Rules
+                    };
+                    self.consume_qualified_rule(around).map(Rule::Qualified)
                 }
+            };
+            if rule.is_some() {
+                return rule;
             }
         }
     }
 
-    /// Consume an at-rule (§5.4.2).
-    fn consume_at_rule(&mut self) -> Option<AtRule<'a>> {
+    /// Consume an at-rule (§5.4.2), which ends with the block around it if it is
+    /// `in_block`.
+    fn consume_at_rule(&mut self, in_block: bool) -> Option<AtRule<'a>> {
         let loc = self.current_location();
         let name = match self.current_kind() {
             TokenKind::AtKeyword(n) => *n,
@@ -119,46 +249,33 @@ impl<'a> Parser<'a> {
         };
         self.advance();
 
+        let start = self.current_location();
         let mut prelude = Vec::new();
-
         loop {
             match self.current_kind() {
-                TokenKind::Semicolon => {
-                    self.advance();
-                    return Some(AtRule {
-                        name,
-                        prelude,
-                        block: None,
-                        loc,
-                    });
-                }
-                TokenKind::Eof => {
-                    return Some(AtRule {
-                        name,
-                        prelude,
-                        block: None,
-                        loc,
-                    });
-                }
-                TokenKind::OpenCurly => {
-                    self.advance(); // {
-                    let block = self.consume_at_rule_block(name);
-                    // Consume closing }
-                    if matches!(self.current_kind(), TokenKind::CloseCurly) {
-                        self.advance();
-                    }
-                    return Some(AtRule {
-                        name,
-                        prelude,
-                        block: Some(block),
-                        loc,
-                    });
-                }
-                _ => {
-                    prelude.push(self.consume_component_value());
-                }
+                TokenKind::Semicolon | TokenKind::Eof | TokenKind::OpenCurly => break,
+                TokenKind::CloseCurly if in_block => break,
+                _ => prelude.push(self.consume_component_value()),
             }
         }
+        let text = self.text_since(start);
+        let block = match self.current_kind() {
+            TokenKind::OpenCurly => {
+                Some(self.nested(|parser, _| parser.consume_at_rule_block(name)))
+            }
+            TokenKind::Semicolon => {
+                self.advance();
+                None
+            }
+            _ => None,
+        };
+        Some(AtRule {
+            name,
+            text,
+            prelude,
+            block,
+            loc,
+        })
     }
 
     /// Determine block type for an at-rule and consume accordingly.
@@ -180,10 +297,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Consume a qualified rule (§5.4.3).
-    fn consume_qualified_rule(&mut self) -> Option<QualifiedRule<'a>> {
+    /// Consume a qualified rule (§5.4.3). What turns out to be none ends with the
+    /// block around it, and among declarations also at the next `;`.
+    fn consume_qualified_rule(&mut self, around: Around) -> Option<QualifiedRule<'a>> {
         let loc = self.current_location();
-        let mut prelude = Vec::new();
+        let start = self.pos;
 
         loop {
             match self.current_kind() {
@@ -193,23 +311,22 @@ impl<'a> Parser<'a> {
                     });
                     return None;
                 }
+                TokenKind::CloseCurly if around != Around::Sheet => return None,
+                TokenKind::Semicolon if around == Around::Declarations => return None,
                 TokenKind::OpenCurly => {
-                    self.advance(); // {
-                    let (declarations, rules) = self.consume_block_contents();
-                    // Consume closing }
-                    if matches!(self.current_kind(), TokenKind::CloseCurly) {
-                        self.advance();
-                    }
+                    let text = self.text_since(loc);
+                    let prelude = self.tokens[start..self.pos].to_vec();
+                    let (declarations, rules) =
+                        self.nested(|parser, _| parser.consume_block_contents());
                     return Some(QualifiedRule {
+                        text,
                         prelude,
                         declarations,
                         rules,
                         loc,
                     });
                 }
-                _ => {
-                    prelude.push(self.consume_component_value());
-                }
+                _ => self.skip_component_value(),
             }
         }
     }
@@ -225,6 +342,7 @@ impl<'a> Parser<'a> {
 
         loop {
             self.skip_whitespace();
+            self.forget_passed();
             match self.current_kind() {
                 TokenKind::Eof | TokenKind::CloseCurly => {
                     return (declarations, rules);
@@ -233,7 +351,7 @@ impl<'a> Parser<'a> {
                     self.advance();
                 }
                 TokenKind::AtKeyword(_) => {
-                    if let Some(at_rule) = self.consume_at_rule() {
+                    if let Some(at_rule) = self.consume_at_rule(true) {
                         rules.push(Rule::At(at_rule));
                     }
                 }
@@ -246,14 +364,14 @@ impl<'a> Parser<'a> {
                     } else {
                         // Backtrack and parse as nested qualified rule
                         self.pos = saved_pos;
-                        if let Some(rule) = self.consume_qualified_rule() {
+                        if let Some(rule) = self.consume_qualified_rule(Around::Declarations) {
                             rules.push(Rule::Qualified(rule));
                         }
                     }
                 }
                 // `&` nesting selector or other selector-starting tokens → nested rule
                 _ => {
-                    if let Some(rule) = self.consume_qualified_rule() {
+                    if let Some(rule) = self.consume_qualified_rule(Around::Declarations) {
                         rules.push(Rule::Qualified(rule));
                     }
                 }
@@ -284,25 +402,31 @@ impl<'a> Parser<'a> {
 
         // Consume value tokens until `;`, `}`, or EOF
         let mut value = Vec::new();
-        loop {
-            match self.current_kind() {
-                TokenKind::Semicolon => {
-                    self.advance();
-                    break;
-                }
-                TokenKind::CloseCurly | TokenKind::Eof => {
-                    break;
-                }
-                _ => {
-                    value.push(self.consume_component_value());
-                }
+        let is_custom = name.starts_with("--");
+        while !matches!(
+            self.current_kind(),
+            TokenKind::Semicolon | TokenKind::CloseCurly | TokenKind::Eof
+        ) {
+            // With a block beside something else this is no value, but a rule such
+            // as `a:hover {…}`.
+            if *self.current_kind() == TokenKind::OpenCurly
+                && !is_custom
+                && !(value.is_empty() && self.ends_with_block())
+            {
+                return None;
             }
+            value.push(self.consume_component_value());
+        }
+        let text = self.text_since(loc);
+        if *self.current_kind() == TokenKind::Semicolon {
+            self.advance();
         }
 
         // Check for !important at the end of value
         let important = check_and_strip_important(&mut value);
 
         Some(Declaration {
+            text,
             name,
             value,
             important,
@@ -318,7 +442,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Function(_) => ComponentValue::Function(self.consume_function()),
             _ => {
-                let token = self.advance().clone();
+                let token = *self.current();
+                self.advance();
                 ComponentValue::Token(token)
             }
         }
@@ -333,33 +458,20 @@ impl<'a> Parser<'a> {
             TokenKind::OpenParen => '(',
             _ => unreachable!(),
         };
-        let closing = match opening {
-            '{' => TokenKind::CloseCurly,
-            '[' => TokenKind::CloseSquare,
-            '(' => TokenKind::CloseParen,
-            _ => unreachable!(),
-        };
-        self.advance(); // opening token
+        SimpleBlock {
+            token: opening,
+            value: self.nested(Self::consume_values_until),
+            loc,
+        }
+    }
 
+    /// Consume values up to the token that closes them.
+    fn consume_values_until(&mut self, closing: &TokenKind<'a>) -> Vec<ComponentValue<'a>> {
         let mut value = Vec::new();
-        loop {
-            if *self.current_kind() == closing {
-                self.advance();
-                return SimpleBlock {
-                    token: opening,
-                    value,
-                    loc,
-                };
-            }
-            if self.is_eof() {
-                return SimpleBlock {
-                    token: opening,
-                    value,
-                    loc,
-                };
-            }
+        while !self.is_eof() && self.current_kind() != closing {
             value.push(self.consume_component_value());
         }
+        value
     }
 
     /// Consume a function (§5.4.8).
@@ -369,32 +481,34 @@ impl<'a> Parser<'a> {
             TokenKind::Function(n) => *n,
             _ => unreachable!(),
         };
-        self.advance(); // function token (includes consumed `(`)
-
-        let mut arguments = Vec::new();
-        loop {
-            match self.current_kind() {
-                TokenKind::CloseParen => {
-                    self.advance();
-                    return CssFunction {
-                        name,
-                        arguments,
-                        loc,
-                    };
-                }
-                TokenKind::Eof => {
-                    return CssFunction {
-                        name,
-                        arguments,
-                        loc,
-                    };
-                }
-                _ => {
-                    arguments.push(self.consume_component_value());
-                }
-            }
+        CssFunction {
+            name,
+            arguments: self.nested(Self::consume_values_until),
+            loc,
         }
     }
+}
+
+/// What a qualified rule stands in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Around {
+    /// The style sheet, where a `}` too many belongs to the next selector.
+    Sheet,
+    /// A block of rules, such as that of `@media`.
+    Rules,
+    /// A block of declarations.
+    Declarations,
+}
+
+/// The bracket that closes `opening`, if that opens one.
+fn closing_bracket<'a>(opening: &TokenKind<'_>) -> Option<TokenKind<'a>> {
+    Some(match opening {
+        TokenKind::OpenCurly => TokenKind::CloseCurly,
+        TokenKind::OpenSquare => TokenKind::CloseSquare,
+        // The token of a function has its bracket in it.
+        TokenKind::OpenParen | TokenKind::Function(_) => TokenKind::CloseParen,
+        _ => return None,
+    })
 }
 
 /// Check if the last tokens in a value are `!` `important` and strip them.
@@ -455,196 +569,5 @@ fn check_and_strip_important(value: &mut Vec<ComponentValue<'_>>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_simple_rule() {
-        let (stylesheet, errors) = Parser::parse_stylesheet("h1 { color: red; }");
-        assert!(errors.is_empty());
-        assert_eq!(stylesheet.rules.len(), 1);
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert_eq!(qr.declarations.len(), 1);
-                assert_eq!(qr.declarations[0].name, "color");
-                assert!(!qr.declarations[0].important);
-            }
-            _ => panic!("Expected qualified rule"),
-        }
-    }
-
-    #[test]
-    fn parse_important() {
-        let (stylesheet, _) = Parser::parse_stylesheet("h1 { color: red !important; }");
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert!(qr.declarations[0].important);
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_at_rule_media() {
-        let (stylesheet, errors) = Parser::parse_stylesheet("@media screen { h1 { color: red; } }");
-        assert!(errors.is_empty());
-        assert_eq!(stylesheet.rules.len(), 1);
-        match &stylesheet.rules[0] {
-            Rule::At(at) => {
-                assert_eq!(at.name, "media");
-                assert!(at.block.is_some());
-                match at.block.as_ref().unwrap() {
-                    Block::RuleList(rules) => {
-                        assert_eq!(rules.len(), 1);
-                    }
-                    _ => panic!("Expected rule list"),
-                }
-            }
-            _ => panic!("Expected at-rule"),
-        }
-    }
-
-    #[test]
-    fn parse_at_rule_import() {
-        let (stylesheet, _) = Parser::parse_stylesheet("@import url(\"style.css\");");
-        match &stylesheet.rules[0] {
-            Rule::At(at) => {
-                assert_eq!(at.name, "import");
-                assert!(at.block.is_none()); // statement at-rule
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_nested_rule() {
-        let (stylesheet, errors) =
-            Parser::parse_stylesheet(".card { color: black; &:hover { color: blue; } }");
-        assert!(errors.is_empty(), "errors: {:?}", errors);
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert_eq!(qr.declarations.len(), 1);
-                assert_eq!(qr.declarations[0].name, "color");
-                assert_eq!(qr.rules.len(), 1);
-                match &qr.rules[0] {
-                    Rule::Qualified(nested) => {
-                        assert_eq!(nested.declarations.len(), 1);
-                        assert_eq!(nested.declarations[0].name, "color");
-                    }
-                    _ => panic!("Expected nested qualified rule"),
-                }
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_nested_media() {
-        let (stylesheet, _) = Parser::parse_stylesheet(
-            ".card { color: black; @media (width > 768px) { padding: 2rem; } }",
-        );
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert_eq!(qr.declarations.len(), 1);
-                assert_eq!(qr.rules.len(), 1);
-                match &qr.rules[0] {
-                    Rule::At(at) => {
-                        assert_eq!(at.name, "media");
-                    }
-                    _ => panic!(),
-                }
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_multiple_declarations() {
-        let (stylesheet, _) =
-            Parser::parse_stylesheet("h1 { color: red; font-size: 2em; margin: 0; }");
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert_eq!(qr.declarations.len(), 3);
-                assert_eq!(qr.declarations[0].name, "color");
-                assert_eq!(qr.declarations[1].name, "font-size");
-                assert_eq!(qr.declarations[2].name, "margin");
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_declaration_list_inline() {
-        let (decls, _) = Parser::parse_declaration_list("color: red; font-size: 16px");
-        assert_eq!(decls.len(), 2);
-        assert_eq!(decls[0].name, "color");
-        assert_eq!(decls[1].name, "font-size");
-    }
-
-    #[test]
-    fn parse_at_layer() {
-        let (stylesheet, _) = Parser::parse_stylesheet("@layer base, components, utilities;");
-        match &stylesheet.rules[0] {
-            Rule::At(at) => {
-                assert_eq!(at.name, "layer");
-                assert!(at.block.is_none()); // statement form
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_empty_stylesheet() {
-        let (stylesheet, errors) = Parser::parse_stylesheet("");
-        assert!(errors.is_empty());
-        assert!(stylesheet.rules.is_empty());
-    }
-
-    #[test]
-    fn parse_empty_rule() {
-        let (stylesheet, _) = Parser::parse_stylesheet("h1 {}");
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert!(qr.declarations.is_empty());
-                assert!(qr.rules.is_empty());
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn error_recovery_unclosed_rule() {
-        let (stylesheet, _) = Parser::parse_stylesheet("h1 { color: red; h2 { font-size: 1em; }");
-        // Should still parse something without panicking
-        assert!(!stylesheet.rules.is_empty());
-    }
-
-    #[test]
-    fn parse_custom_property() {
-        let (stylesheet, _) = Parser::parse_stylesheet(":root { --color: red; }");
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert_eq!(qr.declarations.len(), 1);
-                assert_eq!(qr.declarations[0].name, "--color");
-            }
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn parse_function_in_value() {
-        let (stylesheet, _) = Parser::parse_stylesheet("h1 { color: rgb(255, 0, 0); }");
-        match &stylesheet.rules[0] {
-            Rule::Qualified(qr) => {
-                assert_eq!(qr.declarations.len(), 1);
-                // The value should contain a function
-                let has_fn = qr.declarations[0]
-                    .value
-                    .iter()
-                    .any(|v| matches!(v, ComponentValue::Function(f) if f.name == "rgb"));
-                assert!(has_fn, "Expected rgb function in value");
-            }
-            _ => panic!(),
-        }
-    }
-}
+#[path = "parser_tests.rs"]
+mod tests;

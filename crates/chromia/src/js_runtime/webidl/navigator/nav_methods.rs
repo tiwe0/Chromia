@@ -13,29 +13,9 @@ use crate::js_runtime::webidl::builder::{
     get_prop, make_rejected_promise, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
-
-/// Resolve a beacon URL relative to `globalThis.location.href` (treating `""`
-/// as the current document URL, matching real Chrome).
-fn resolve_beacon_url(scope: &mut v8::PinScope, raw_url: &str) -> Option<String> {
-    let global = scope.get_current_context().global(scope);
-    let base_href = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|loc| get_prop(scope, loc, "href"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_else(|| "about:blank".to_string());
-    if raw_url.is_empty() {
-        return url::Url::parse(&base_href).ok().map(|u| u.to_string());
-    }
-    if let Ok(abs) = url::Url::parse(raw_url) {
-        return Some(abs.to_string());
-    }
-    url::Url::parse(&base_href)
-        .ok()
-        .and_then(|base| base.join(raw_url).ok())
-        .map(|u| u.to_string())
-}
 
 fn noop_catch_cb<'s>(
     _scope: &mut v8::PinScope<'s, '_>,
@@ -91,10 +71,21 @@ pub(super) fn nav_send_beacon<'s>(
     let Some(raw_url) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let Some(abs_url) = resolve_beacon_url(scope, &raw_url) else {
-        rv.set_bool(false);
+    let Some(url) = resolve_url(scope, &raw_url) else {
+        throw_type_error(
+            scope,
+            "Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.",
+        );
         return;
     };
+    if !matches!(url.scheme(), "http" | "https") {
+        throw_type_error(
+            scope,
+            "Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).",
+        );
+        return;
+    }
+    let abs_url = String::from(url);
     let init = v8::Object::new(scope);
     if let (Some(k), Some(v)) = (v8_str(scope, "method"), v8_str(scope, "POST")) {
         let _ = init.set(scope, k.into(), v.into());

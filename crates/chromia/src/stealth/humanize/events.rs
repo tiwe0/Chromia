@@ -398,7 +398,7 @@ pub(super) fn schedule_bg_timeout(
     delay_ms: f64,
 ) {
     let delay = delay_ms.max(0.0).min(i32::MAX as f64) as i32;
-    let _ = crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay);
+    crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay);
 }
 
 pub(super) fn char_to_code(c: char) -> String {

@@ -25,7 +25,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::DeviceClass;
-use adapter::{AdapterInfoData, new_gpu_singleton, wire_setlike_iterators};
+use adapter::{AdapterInfoData, new_gpu_singleton};
 use deno_core::{JsRuntime, v8};
 use namespaces::{WEBGPU_GLOBAL_NAMES, install_namespaces};
 
@@ -302,50 +302,10 @@ fn sync_navigator_gpu_property(scope: &mut v8::PinScope, expose: bool) {
     }
 }
 
-/// Construct one WebGPU namespace object (`GPUBufferUsage`, `GPUMapMode`,
-/// `GPUTextureUsage`, `GPUShaderStage`, `GPUColorWrite`) for lazy registration.
-pub(crate) fn create_namespace_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    namespaces::create_namespace_object(scope, name)
-}
-
-/// Wire setlike `[Symbol.iterator]` aliases on `GPUSupportedFeatures` and
-/// `WGSLLanguageFeatures` in the current context.
-pub(crate) fn wire_setlike_iterators_in_context(scope: &mut v8::PinScope) {
-    wire_setlike_iterators(scope);
-}
-
-/// Sync only `Navigator.prototype.gpu` / `WorkerNavigator.prototype.gpu`
-/// without eagerly materializing the 35 WebGPU templates.
-pub(crate) fn sync_navigator_gpu_only(scope: &mut v8::PinScope, is_secure: bool) {
-    let (_, is_ios) = read_secure_and_ios(scope);
-    sync_navigator_gpu_property(scope, is_secure && !is_ios);
-}
-
-/// Register all 35 WebGPU templates without touching `globalThis` (called on
-/// demand by `webidl::lazy`).
-pub(crate) fn install_templates_only(scope: &mut v8::PinScope<'_, '_>) {
-    errors::install(scope);
-    buffer::install(scope);
-    resources::install(scope);
-    canvas_ctx::install(scope);
-    device::install(scope);
-    adapter::install(scope);
-}
-
 /// Apply Chrome-148-accurate `[SecureContext]` (and MobileIOS) gating for all
 /// 35 WebGPU interfaces, 5 namespace objects, and `Navigator.prototype.gpu` /
 /// `WorkerNavigator.prototype.gpu`.
 pub fn apply_secure_context(scope: &mut v8::PinScope<'_, '_>, is_secure: bool) {
-    if crate::js_runtime::webidl::lazy::is_group_managed(
-        scope,
-        crate::js_runtime::webidl::lazy::LazyGroup::WebGpu,
-    ) {
-        sync_navigator_gpu_only(scope, is_secure);
-        return;
-    }
     let (_, is_ios) = read_secure_and_ios(scope);
     let expose = is_secure && !is_ios;
     let global = scope.get_current_context().global(scope);
@@ -353,7 +313,6 @@ pub fn apply_secure_context(scope: &mut v8::PinScope<'_, '_>, is_secure: bool) {
         for &id in WEBGPU_INTERFACE_IDS {
             let _ = install_template_on_global(scope, id);
         }
-        wire_setlike_iterators(scope);
         install_namespaces(scope);
     } else {
         for &name in WEBGPU_GLOBAL_NAMES {
@@ -384,13 +343,10 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, _is_worker: bool) {
     webgpu_context_hook(scope);
 }
 
-/// Reset per-page cached `navigator.gpu` singleton and re-sync `[SecureContext]`
-/// exposure on warm page reuse.
+/// Reset per-page cached `navigator.gpu` singleton on warm page reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope<'_, '_>) {
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_WIN_GPU);
-    let (is_secure, _) = read_secure_and_ios(scope);
-    apply_secure_context(scope, is_secure);
 }
 
 /// Create a native `GPUCanvasContext` bound to `canvas_obj` (`HTMLCanvasElement`

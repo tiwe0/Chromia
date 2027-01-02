@@ -13,8 +13,8 @@ pub use data::{HeadersData, is_valid_header_name, normalize_header_value};
 pub(crate) use data::{new_headers_object, populate_headers_from_init};
 
 use super::builder::{
-    InterfaceBuilder, make_array_iterator, require_construct_call, set_symbol_iterator_alias,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, make_array_iterator, require_construct_call, throw_type_error,
+    to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -338,10 +338,6 @@ fn headers_values<'s>(
     }
 }
 
-fn headers_context_hook(scope: &mut v8::PinScope) {
-    set_symbol_iterator_alias(scope, InterfaceId::Headers, "entries");
-}
-
 /// Register the native `Headers` interface on the current isolate & context.
 pub fn install(scope: &mut v8::PinScope) {
     InterfaceBuilder::new(scope, InterfaceId::Headers, headers_ctor, 0)
@@ -351,11 +347,9 @@ pub fn install(scope: &mut v8::PinScope) {
         .method("getSetCookie", headers_get_set_cookie, 0)
         .method("has", headers_has, 1)
         .method("set", headers_set, 2)
-        .method("entries", headers_entries, 0)
+        .iterator_method("entries", headers_entries)
         .method("forEach", headers_for_each, 1)
         .method("keys", headers_keys, 0)
         .method("values", headers_values, 0)
         .finish();
-    headers_context_hook(scope);
-    WebIdlStore::register_context_hook(scope, headers_context_hook);
 }

@@ -2,17 +2,14 @@
 //! `HTMLTableRowElement` (`341`), and `HTMLTableCellElement` (`342`).
 
 use super::tables::{
-    collect_table_rows, direct_children_with_tags, parse_optional_index, tag_of, wrap_collection,
-    wrap_table_el,
+    collect_table_rows, direct_children_with_tags, item_at, parse_optional_index, tag_of,
+    wrap_collection, wrap_table_el,
 };
 use crate::dom::NodeId;
-use crate::dom::node::QualName;
-use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, throw_dom_exception, throw_type_error,
-};
-use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, mark_children_and_maybe_style_dirty, with_dom, with_dom_mut,
-};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr};
+use crate::js_runtime::webidl::dom::arena_ops::with_dom;
+use crate::js_runtime::webidl::dom::node_mutations::{insert_new, remove};
+use crate::js_runtime::webidl::dom::placement::Call;
 use crate::js_runtime::webidl::dom::try_node_id;
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
@@ -47,33 +44,27 @@ fn sec_insert_row<'s>(
     let Some(index) = parse_optional_index(scope, &args) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
-        let rows = direct_children_with_tags(dom, id, &["tr"]);
-        let len = rows.len() as i32;
-        if index < -1 || index > len {
-            return Err(format!(
-                "Failed to execute 'insertRow' on 'HTMLTableSectionElement': The index provided ({index}) is greater than the number of rows ({len})."
-            ));
-        }
-        let tr = dom.create_element(QualName::with_ns(HTML_NS, "tr"), Vec::new());
-        let parent = NodeId::from_raw(id);
-        if index == -1 || index == len {
-            dom.append_child(parent, tr);
-        } else {
-            dom.insert_before(parent, tr, NodeId::from_raw(rows[index as usize]));
-        }
-        Ok(tr.to_raw())
-    });
-    match res {
-        Some(Ok(tr_id)) => {
-            mark_children_and_maybe_style_dirty(scope, &[id], &[], &[tr_id]);
-            if let Some(obj) = wrap_table_el(scope, tr_id, InterfaceId::HtmlTableRowElement) {
-                rv.set(obj.into());
-            }
-        }
-        Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
-        None => {}
+    let rows =
+        with_dom(scope, |dom| direct_children_with_tags(dom, id, &["tr"])).unwrap_or_default();
+    let last = rows.len() as i32;
+    if !(-1..=last).contains(&index) {
+        let call = Call::method("HTMLTableSectionElement", "insertRow");
+        throw_no_row(scope, call, index, last);
+        return;
     }
+    let next = usize::try_from(index)
+        .ok()
+        .and_then(|index| rows.get(index));
+    if let Some(row) = insert_new(scope, id, "tr", next.copied())
+        && let Some(row) = wrap_table_el(scope, row, InterfaceId::HtmlTableRowElement)
+    {
+        rv.set(row.into());
+    }
+}
+
+fn throw_no_row(scope: &mut v8::PinScope, call: Call, index: i32, rows: i32) {
+    let reason = format!("The index provided ({index}) is outside the range [-1, {rows}].");
+    call.throw(scope, "IndexSizeError", &reason);
 }
 
 fn sec_delete_row<'s>(
@@ -84,36 +75,20 @@ fn sec_delete_row<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'deleteRow' on 'HTMLTableSectionElement': 1 argument required, but only 0 present.",
-        );
+    let call = Call::method("HTMLTableSectionElement", "deleteRow");
+    if !call.has_args(scope, &args, 1) {
         return;
     }
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
-        let rows = direct_children_with_tags(dom, id, &["tr"]);
-        let len = rows.len() as i32;
-        if index < -1 || index >= len || (index == -1 && rows.is_empty()) {
-            return Err(format!(
-                "Failed to execute 'deleteRow' on 'HTMLTableSectionElement': The index provided ({index}) is out of range."
-            ));
-        }
-        let target = if index == -1 {
-            rows[rows.len() - 1]
-        } else {
-            rows[index as usize]
-        };
-        dom.detach(NodeId::from_raw(target));
-        Ok(target)
-    });
-    match res {
-        Some(Ok(target)) => mark_children_and_maybe_style_dirty(scope, &[id], &[target], &[]),
-        Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
-        None => {}
+    let rows =
+        with_dom(scope, |dom| direct_children_with_tags(dom, id, &["tr"])).unwrap_or_default();
+    let count = rows.len() as i32;
+    if !(-1..count).contains(&index) {
+        throw_no_row(scope, call, index, count);
+    } else if let Some(row) = item_at(&rows, index) {
+        remove(scope, row);
     }
 }
 
@@ -206,32 +181,24 @@ fn row_insert_cell<'s>(
     let Some(index) = parse_optional_index(scope, &args) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
-        let cells = direct_children_with_tags(dom, id, &["td", "th"]);
-        let len = cells.len() as i32;
-        if index < -1 || index > len {
-            return Err(format!(
-                "Failed to execute 'insertCell' on 'HTMLTableRowElement': The value provided ({index}) is outside the range [-1, {len}]."
-            ));
-        }
-        let td = dom.create_element(QualName::with_ns(HTML_NS, "td"), Vec::new());
-        let parent = NodeId::from_raw(id);
-        if index == -1 || index == len {
-            dom.append_child(parent, td);
-        } else {
-            dom.insert_before(parent, td, NodeId::from_raw(cells[index as usize]));
-        }
-        Ok(td.to_raw())
-    });
-    match res {
-        Some(Ok(td_id)) => {
-            mark_children_and_maybe_style_dirty(scope, &[id], &[], &[td_id]);
-            if let Some(obj) = wrap_table_el(scope, td_id, InterfaceId::HtmlTableCellElement) {
-                rv.set(obj.into());
-            }
-        }
-        Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
-        None => {}
+    let cells = with_dom(scope, |dom| {
+        direct_children_with_tags(dom, id, &["td", "th"])
+    })
+    .unwrap_or_default();
+    let last = cells.len() as i32;
+    if !(-1..=last).contains(&index) {
+        let call = Call::method("HTMLTableRowElement", "insertCell");
+        let reason = format!("The value provided ({index}) is outside the range [-1, {last}].");
+        call.throw(scope, "IndexSizeError", &reason);
+        return;
+    }
+    let next = usize::try_from(index)
+        .ok()
+        .and_then(|index| cells.get(index));
+    if let Some(cell) = insert_new(scope, id, "td", next.copied())
+        && let Some(cell) = wrap_table_el(scope, cell, InterfaceId::HtmlTableCellElement)
+    {
+        rv.set(cell.into());
     }
 }
 
@@ -243,36 +210,23 @@ fn row_delete_cell<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'deleteCell' on 'HTMLTableRowElement': 1 argument required, but only 0 present.",
-        );
+    let call = Call::method("HTMLTableRowElement", "deleteCell");
+    if !call.has_args(scope, &args, 1) {
         return;
     }
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
-        let cells = direct_children_with_tags(dom, id, &["td", "th"]);
-        let len = cells.len() as i32;
-        if index < -1 || index >= len || (index == -1 && cells.is_empty()) {
-            return Err(format!(
-                "Failed to execute 'deleteCell' on 'HTMLTableRowElement': The value provided ({index}) is outside the range."
-            ));
-        }
-        let target = if index == -1 {
-            cells[cells.len() - 1]
-        } else {
-            cells[index as usize]
-        };
-        dom.detach(NodeId::from_raw(target));
-        Ok(target)
-    });
-    match res {
-        Some(Ok(target)) => mark_children_and_maybe_style_dirty(scope, &[id], &[target], &[]),
-        Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
-        None => {}
+    let cells = with_dom(scope, |dom| {
+        direct_children_with_tags(dom, id, &["td", "th"])
+    })
+    .unwrap_or_default();
+    let count = cells.len() as i32;
+    if !(-1..count).contains(&index) {
+        let reason = format!("The value provided ({index}) is outside the range [0, {count}).");
+        call.throw(scope, "IndexSizeError", &reason);
+    } else if let Some(cell) = item_at(&cells, index) {
+        remove(scope, cell);
     }
 }
 

@@ -153,7 +153,7 @@ pub async fn spawn_test_server(
 }
 
 /// Spawn [`spawn_test_server`] on a dedicated OS thread with its own tokio
-/// runtime. Required for tests that issue synchronous XHR (`op_net_xhr_sync`),
+/// runtime. Required for tests that issue synchronous XHR,
 /// which blocks the V8 thread while waiting for the HTTP response and would
 /// otherwise starve a server running on the same `current_thread` runtime.
 pub fn spawn_threaded_test_server(

@@ -11,16 +11,19 @@ Chromia embeds **V8 `158.1.0`** via **`deno_core 0.415`** (MIT) with a **100% na
 ```text
 crates/chromia/src/js_runtime/
 ├── mod.rs                # BrowserJsRuntime wrapper + Drop calling dispose_isolate_weak_slots
-├── runtime.rs            # Isolate creation, heap limits (1 GiB init / 4 GiB max), snapshot restore
-├── snapshot.rs           # V8 startup snapshot builder + exe/heap-keyed disk cache (ON by default)
+├── runtime.rs            # Isolate creation, snapshot restore
+├── heap.rs               # Heap limits; stops a page that reaches its limit
+├── script_cache.rs       # Scripts and their compiled code, shared by pages that cannot learn from it about each other
+├── snapshot.rs           # V8 startup snapshot builder + disk cache (ON by default)
 ├── state.rs              # DomState (DOM arena handle, base_url, storage, IndexedDB snapshots)
 ├── internal_state.rs     # Pure-Rust InternalPageState in OpState (zero window.* baggage)
 ├── module_loader.rs      # ES module loader backed by net::HttpClient
+├── deliveries.rs         # Messages of workers, sockets and event streams, each in a task of its own
 ├── native_fns.rs         # Child realm creation + native runtime helpers
 ├── utils.rs              # Shared V8 conversion utilities
-├── extensions/           # deno_core #[op2] extensions (17 focused op modules)
-│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, sse_ext.rs, websocket_ext.rs
-│   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
+├── extensions/           # deno_core #[op2] extensions (14 focused op modules)
+│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, websocket_ext.rs
+│   ├── perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # Thread-isolated Web Workers + process-wide BlobRegistry
 └── webidl/               # Zero-JS native WebIDL engine (full browser API surface)
@@ -58,13 +61,13 @@ crates/chromia/src/js_runtime/
 
 - **Enabled by default (`true`)** on V8 `158.1.0` / `deno_core 0.415` (`should_use_snapshot()`).
 - Opt out with `CHROMIA_NO_SNAPSHOT=1` (or `CHROMIA_USE_SNAPSHOT=0`).
-- Cached on disk in the system temp directory (override via `CHROMIA_SNAPSHOT_CACHE`, disable via `CHROMIA_NO_SNAPSHOT_CACHE`), keyed by the current executable's size + mtime and the active `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` limits so snapshots auto-invalidate on rebuild or heap reconfiguration.
+- Cached on disk in a directory of the current user, `chromia-<uid>` in the system temp directory (override via `CHROMIA_SNAPSHOT_CACHE`, disable via `CHROMIA_NO_SNAPSHOT_CACHE`), keyed by the current executable's size + mtime, the Chromia and V8 versions, and the op table, so snapshots auto-invalidate on rebuild or package update. A damaged file fails its checksum and is replaced (`js_runtime/snapshot_cache.rs`).
 
 ### V8 158.1.0 Weak-Slot Disposal Rule (`webidl::dispose_isolate_weak_slots`)
 
 In `v8 158.1.0`, `v8::OwnedIsolate::drop` nulls `isolate_handle` before dropping annex slots, which causes any `v8::Weak<T>` still living in an isolate slot to skip `v8__Global__Reset` while freeing its `WeakData` — triggering UAF/SIGABRT during final GC.
 
-To eliminate this class of bug, **both** `BrowserJsRuntime::drop` (`js_runtime/mod.rs`) and `WorkerRuntimeGuard::drop` (`extensions/worker_ext.rs`) call `webidl::dispose_isolate_weak_slots(isolate)` *before* the isolate drops, explicitly removing every slot that holds `v8::Weak<v8::Object>`:
+To eliminate this class of bug, **both** `BrowserJsRuntime::drop` (`js_runtime/mod.rs`) and `Worker::drop` (`extensions/worker_thread.rs`) call `webidl::dispose_isolate_weak_slots(isolate)` *before* the isolate drops, explicitly removing every slot that holds `v8::Weak<v8::Object>`:
 
 - `observers::ObserverRegistry`
 - `dom::wrapper::DomWrapperCache`
@@ -93,9 +96,10 @@ Any new isolate slot storing `v8::Weak<T>` **must** be registered in `dispose_is
 
 - Injects `InputFilePayload` directly into native `HTMLInputElement` state, exposing genuine `File` + `FileList` objects (`name`, `type`, `size`, `lastModified`, `text()`, `arrayBuffer()`), synthetic `C:\fakepath\<name>` `.value`, and trusted `input` + `change` events.
 
-### Promise-Awaiting Evaluation & Preemption (`page_eval.rs`, `page_spa.rs`)
+### Promise-Awaiting Evaluation & Preemption (`event_loop/evaluate.rs`, `page_eval.rs`)
 
-- `Page::evaluate_with_options(js, await_promise, timeout)` compiles and runs JS natively via V8; when `await_promise` is `true` and the result is a pending `v8::Promise`, the handle is stashed in a constant `v8::Private` slot (`chromia::eval_pending_promise`, cleaned on every exit path) while the event loop pumps until settlement or `timeout` (default `30s`).
+- `Page::evaluate_with_options(js, await_promise, timeout)` compiles and runs JS natively via V8, for `timeout` at most (default `30s`). When `await_promise` is `true` and the result is a `v8::Promise`, the promise is kept in a constant `v8::Private` slot (`chromia::eval_pending_promise`, cleaned on every exit path) while the page goes on, and its value is returned as soon as it is settled.
+- The same code evaluates in the page, in same-origin frames and in isolated frames, as text or as JSON.
 - CPU-bound scripts and runaway listeners are preempted via `V8DeadlineWatcher` / `V8ActionGuard` (`isolate.terminate_execution()` + `cancel_terminate_execution()` on clean exit or drop).
 
 ---

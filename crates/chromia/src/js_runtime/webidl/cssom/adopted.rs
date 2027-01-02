@@ -265,7 +265,7 @@ pub(super) fn collect_adopted_sheets_for_doc(
         let parsed = get_or_parse_stylesheet(&css);
         sig ^= parsed.source_hash;
         sig = sig.wrapping_mul(0x0000_0100_0000_01b3);
-        sig ^= parsed.source_len as u64;
+        sig ^= parsed.source.len() as u64;
         sig = sig.wrapping_mul(0x0000_0100_0000_01b3);
         sheets.push(parsed);
     }

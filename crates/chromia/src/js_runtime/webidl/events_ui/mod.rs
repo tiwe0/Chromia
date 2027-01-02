@@ -28,6 +28,8 @@ mod touch;
 mod ui_mouse;
 mod worker_events;
 
+pub(crate) use dom_events::{new_hash_change_event, new_pop_state_event};
+
 use crate::js_runtime::webidl::builder::{install_template_on_global, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -62,13 +64,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 /// interfaces (`DeviceMotionEvent`, `DeviceMotionEventAcceleration`,
 /// `DeviceMotionEventRotationRate`, `DeviceOrientationEvent`) per Chrome 148.
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
-    if crate::js_runtime::webidl::lazy::is_group_managed(
-        scope,
-        crate::js_runtime::webidl::lazy::LazyGroup::EventsUi,
-    ) {
-        return;
-    }
-    if WebIdlStore::get_template(scope, InterfaceId::DeviceMotionEvent).is_none() {
+    if !WebIdlStore::is_registered(scope, InterfaceId::DeviceMotionEvent) {
         return;
     }
     if is_secure {
@@ -83,16 +79,4 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
             let _ = global.delete(scope, k.into());
         }
     }
-}
-
-/// Re-apply `[SecureContext]` gating for device sensor events on warm reuse.
-pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    let is_secure = {
-        let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
-        let borrowed = op_state_rc.borrow();
-        borrowed
-            .try_borrow::<crate::js_runtime::extensions::stealth_ext::StealthState>()
-            .is_none_or(|s| s.is_secure_context)
-    };
-    apply_secure_context(scope, is_secure);
 }

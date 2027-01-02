@@ -131,6 +131,9 @@ pub struct CspViolationEntry {
 #[derive(Debug, Clone)]
 pub struct InternalPageState {
     pub script_errors: VecDeque<String>,
+    /// Whether an error of a script was not caught, or written to the console as
+    /// frameworks do with those that they catch.
+    pub has_failed: bool,
     pub fetch_log: VecDeque<InternalFetchLogEntry>,
     pub cookie_writes: VecDeque<CookieWriteEntry>,
     /// JS-visible (`!HttpOnly`) document cookies mirrored from the Rust jar
@@ -138,12 +141,13 @@ pub struct InternalPageState {
     /// Stored in a `BTreeMap` for deterministic `document.cookie` formatting.
     pub js_cookies: BTreeMap<String, String>,
     pub document_ready_state: String,
+    /// Whether the document has fired `load`.
+    pub is_loaded: bool,
     pub pending_navigation: Option<PendingNavigation>,
     pub pending_scripts: usize,
     pub perf_resource_entries: VecDeque<PerfResourceEntry>,
     pub csp_violations: VecDeque<CspViolationEntry>,
     pub keep_long_timers_refed: bool,
-    pub base_url: Option<String>,
     /// Set to `true` whenever a `V8DeadlineWatcher` actually fired
     /// `terminate_execution()` on this isolate so callers avoid resuming
     /// corrupted mid-render React/JS execution contexts.
@@ -157,43 +161,41 @@ pub struct InternalPageState {
 
 impl Default for InternalPageState {
     fn default() -> Self {
-        Self::new(None)
-    }
-}
-
-impl InternalPageState {
-    pub fn new(base_url: Option<String>) -> Self {
         Self {
             script_errors: VecDeque::new(),
+            has_failed: false,
             fetch_log: VecDeque::new(),
             cookie_writes: VecDeque::new(),
             js_cookies: BTreeMap::new(),
             document_ready_state: "loading".to_string(),
+            is_loaded: false,
             pending_navigation: None,
             pending_scripts: 0,
             perf_resource_entries: VecDeque::new(),
             csp_violations: VecDeque::new(),
             keep_long_timers_refed: false,
-            base_url,
             js_terminated: false,
             has_been_user_active: false,
             last_user_activation: None,
         }
     }
+}
 
+impl InternalPageState {
     /// Clear all per-document buffers and flags for warm isolate reuse.
     pub fn reset_for_reuse(&mut self) {
         self.script_errors.clear();
+        self.has_failed = false;
         self.fetch_log.clear();
         self.cookie_writes.clear();
         self.js_cookies.clear();
         self.document_ready_state = "loading".to_string();
+        self.is_loaded = false;
         self.pending_navigation = None;
         self.pending_scripts = 0;
         self.perf_resource_entries.clear();
         self.csp_violations.clear();
         self.keep_long_timers_refed = false;
-        self.base_url = None;
         self.js_terminated = false;
         self.has_been_user_active = false;
         self.last_user_activation = None;
@@ -218,6 +220,7 @@ impl InternalPageState {
     }
 
     pub fn push_script_error(&mut self, msg: String) {
+        self.has_failed = true;
         if msg.is_empty() {
             return;
         }
@@ -462,14 +465,6 @@ pub fn set_keep_long_timers_refed(scope: &v8::PinScope, keep: bool) {
     with_internal_state_mut(scope, |s| s.keep_long_timers_refed = keep);
 }
 
-pub fn base_url(scope: &v8::PinScope) -> Option<String> {
-    with_internal_state(scope, |s| s.base_url.clone()).flatten()
-}
-
-pub fn set_base_url(scope: &v8::PinScope, url: Option<String>) {
-    with_internal_state_mut(scope, |s| s.base_url = url);
-}
-
 pub fn is_js_terminated(scope: &v8::PinScope) -> bool {
     with_internal_state(scope, |s| s.js_terminated).unwrap_or(false)
 }
@@ -488,6 +483,16 @@ pub fn is_user_activation_active(scope: &v8::PinScope) -> bool {
     with_internal_state(scope, InternalPageState::is_user_activation_active).unwrap_or(false)
 }
 
+/// Whether the document has fired `load`.
+pub(crate) fn is_loaded(scope: &v8::PinScope) -> bool {
+    with_internal_state(scope, |state| state.is_loaded).unwrap_or(false)
+}
+
+/// The document has fired `load`.
+pub(crate) fn set_loaded(scope: &v8::PinScope) {
+    with_internal_state_mut(scope, |state| state.is_loaded = true);
+}
+
 /// Returns `true` when HTML5 sticky user activation has been triggered on this document.
 pub fn has_been_user_active(scope: &v8::PinScope) -> bool {
     with_internal_state(scope, InternalPageState::has_been_user_active).unwrap_or(false)
@@ -499,7 +504,7 @@ mod tests {
 
     #[test]
     fn bounded_buffers_and_reset_work_cleanly() {
-        let mut st = InternalPageState::new(Some("https://example.com/".to_string()));
+        let mut st = InternalPageState::default();
         for i in 0..(MAX_INTERNAL_SCRIPT_ERRORS + 10) {
             st.push_script_error(format!("err-{i}"));
         }
@@ -537,6 +542,5 @@ mod tests {
         assert!(!st.js_terminated);
         assert!(!st.has_been_user_active());
         assert!(!st.is_user_activation_active());
-        assert!(st.base_url.is_none());
     }
 }

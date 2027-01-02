@@ -24,6 +24,7 @@
 pub mod ast;
 pub mod error;
 pub mod parser;
+mod plain;
 pub mod source;
 pub mod token;
 pub mod tokenizer;
@@ -31,9 +32,16 @@ pub mod tokenizer;
 pub use ast::*;
 pub use error::ParseError;
 pub use parser::Parser;
+pub(crate) use plain::{condition, plain};
 pub use source::SourceLocation;
+pub(crate) use token::lowercase;
 pub use token::{Token, TokenKind, resolve_escapes};
 pub use tokenizer::Tokenizer;
+
+/// How deep brackets, rules, selectors and conditions may lie in each other.
+/// What lies deeper is left out: each level takes stack, and a page must not be
+/// able to use it up. Chrome has the same limit for the brackets in `calc()`.
+pub(crate) const MAX_NESTING: usize = 100;
 
 /// Parse a complete CSS stylesheet.
 ///

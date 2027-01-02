@@ -7,23 +7,22 @@
 //!   `replace`, `reload`, `toString`, `valueOf`), and `[Symbol.toPrimitive]`
 //!   (`undefined`, non-writable/non-enumerable/non-configurable) live directly
 //!   on the `Location` `instance_template` as non-configurable own properties.
-//! - Navigation mutations raise [`NavSignal`] directly in `OpState` and write
-//!   `{ url, kind }` onto `globalThis._chromia.__pendingNavigation` so
-//!   `Page::navigate` and `<meta refresh>` work seamlessly after `Deno` cleanup.
+//! - What its setters and methods do is in [`super::go`].
 
+use super::address::resolve_url;
+use super::go_to;
 use super::location_members::{
     loc_assign, loc_get_ancestor_origins, loc_get_hash, loc_get_host, loc_get_hostname,
     loc_get_href, loc_get_origin, loc_get_pathname, loc_get_port, loc_get_protocol, loc_get_search,
     loc_reload, loc_replace, loc_set_hash, loc_set_host, loc_set_hostname, loc_set_href,
     loc_set_pathname, loc_set_port, loc_set_protocol, loc_set_search, loc_to_string, loc_value_of,
 };
-use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, set_private, to_rust_string, v8_str,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{JsRuntime, v8};
+use deno_core::{JsRuntime, OpState, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -141,25 +140,6 @@ impl LocationState {
     }
 }
 
-/// Raise `NavSignal` directly in `OpState` (no `Deno.core.ops` dependency).
-fn raise_nav_signal(scope: &v8::PinScope) {
-    let op_state = JsRuntime::op_state_from(scope);
-    let borrowed = op_state.borrow();
-    if let Some(sig) = borrowed.try_borrow::<NavSignal>() {
-        sig.raise();
-    }
-}
-
-/// Record `{ url, kind }` in pure-Rust `InternalPageState.pending_navigation`
-/// and raise `NavSignal` in `OpState`.
-pub(super) fn signal_navigation(scope: &mut v8::PinScope, url: &str, kind: &str) {
-    crate::js_runtime::internal_state::set_pending_navigation(
-        scope,
-        crate::js_runtime::internal_state::PendingNavigation::assign(url, kind),
-    );
-    raise_nav_signal(scope);
-}
-
 pub(super) fn loc_state(
     scope: &v8::PinScope,
     val: v8::Local<v8::Value>,
@@ -195,24 +175,29 @@ pub(super) fn get_or_create_location<'s>(
     Some(inst)
 }
 
-/// Read the current context's `location.href` without triggering JS getters.
-pub(super) fn current_href(scope: &mut v8::PinScope) -> String {
-    let Some(inst) = get_or_create_location(scope) else {
-        return "about:blank".to_string();
-    };
-    loc_state(scope, inst.into())
-        .map(|rc| rc.borrow().href.clone())
-        .unwrap_or_else(|| "about:blank".to_string())
+/// What `location.href` is in the window of `scope`.
+pub(super) fn href_of_window(scope: &mut v8::PinScope) -> Option<String> {
+    let location = get_or_create_location(scope)?;
+    let state = loc_state(scope, location.into())?;
+    Some(state.borrow().href.clone())
 }
 
-/// Silently update the current context's `Location` URL (used by `History`'s
-/// `pushState` / `replaceState` / `back` / `forward` / `go` without triggering
-/// a page-reload navigation). Returns `Err(msg)` if a cross-origin URL is
-/// supplied on a non-opaque origin.
+/// Change the address of the document, which stays.
+pub(super) fn set_href(scope: &mut v8::PinScope, url: &url::Url) {
+    if let Some(location) = get_or_create_location(scope)
+        && let Some(state) = loc_state(scope, location.into())
+    {
+        state.borrow_mut().apply_parsed(url);
+    }
+}
+
+/// Update the address for `pushState()` and `replaceState()`, without loading
+/// anything. Returns `Err(msg)` if `url_arg` has another origin.
 pub(super) fn silent_update_from_history(
     scope: &mut v8::PinScope,
     url_arg: &str,
 ) -> Result<String, String> {
+    let resolved = resolve_url(scope, url_arg);
     let Some(inst) = get_or_create_location(scope) else {
         return Ok(url_arg.to_string());
     };
@@ -226,11 +211,7 @@ pub(super) fn silent_update_from_history(
     if st.origin == "null" {
         return Ok(url_arg.to_string());
     }
-    let base =
-        url::Url::parse(&st.href).map_err(|e| format!("Invalid base URL '{}': {e}", st.href))?;
-    let resolved = base
-        .join(url_arg)
-        .map_err(|e| format!("Invalid URL '{url_arg}': {e}"))?;
+    let resolved = resolved.ok_or_else(|| format!("Invalid URL '{url_arg}'"))?;
     let target_origin = resolved.origin().ascii_serialization();
     if target_origin != st.origin {
         return Err(format!(
@@ -300,15 +281,25 @@ fn win_set_location<'s>(
     let Some(raw) = to_rust_string(scope, val) else {
         return;
     };
-    let Some(rc) = loc_state(scope, inst.into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        st.parse_url(&raw);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_written(
+        scope,
+        &raw,
+        "assign",
+        "Failed to set the 'href' property on 'Location'",
+    );
+}
+
+/// Go to the address that a script has written as `raw`. One that is not valid
+/// throws an error that starts with `failed`.
+pub(super) fn go_to_written(scope: &mut v8::PinScope, raw: &str, kind: &str, failed: &str) {
+    match resolve_url(scope, raw) {
+        Some(url) => go_to(scope, &url, kind),
+        None => throw_dom_exception(
+            scope,
+            &format!("{failed}: '{raw}' is not a valid URL."),
+            "SyntaxError",
+        ),
+    }
 }
 
 fn install_location_in_context(scope: &mut v8::PinScope) {
@@ -376,4 +367,21 @@ pub(super) fn install(scope: &mut v8::PinScope) {
 
     install_location_in_context(scope);
     WebIdlStore::register_context_hook(scope, install_location_in_context);
+
+    if let Some(location) = get_or_create_location(scope)
+        && let Some(state) = loc_state(scope, location.into())
+    {
+        let op_state = JsRuntime::op_state_from(scope);
+        op_state.borrow_mut().put(PageLocation(state));
+    }
+}
+
+/// The `location` of the page itself, for code without a scope.
+struct PageLocation(Rc<RefCell<LocationState>>);
+
+/// The address of the page, if it has one.
+pub(crate) fn address_of_page(op_state: &OpState) -> Option<String> {
+    let PageLocation(location) = op_state.try_borrow()?;
+    let href = location.borrow().href.clone();
+    (href != "about:blank").then_some(href)
 }

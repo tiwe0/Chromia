@@ -25,7 +25,6 @@ use chromia::js_runtime::extensions::layout_ext::layout_extension;
 use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::DomState;
@@ -46,7 +45,6 @@ fn make_runtime(
             console_extension::init(),
             crypto_extension::init(),
             dom_extension::init(),
-            timer_extension::init(),
             stealth_extension::init(),
             fetch_extension::init(),
             canvas_extension::init(),
@@ -60,7 +58,6 @@ fn make_runtime(
     let mut dom_state = DomState::new(Dom::new());
     dom_state = dom_state.with_base_url(url::Url::parse("https://example.test/app").unwrap());
     rt.op_state().borrow_mut().put(dom_state);
-    rt.op_state().borrow_mut().put(TimerState::new());
     rt.op_state().borrow_mut().put(PerfState::new());
     rt.op_state().borrow_mut().put(NavSignal::new());
     rt.op_state()
@@ -502,7 +499,7 @@ async fn slice_a_child_realm_warm_reuse_and_cyclic_gc() {
     {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::window_env::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let after_reset = eval_json(
         &mut rt,
@@ -584,7 +581,7 @@ async fn slice_a_round1_coi_warm_reuse_exceptions_and_insecure_notifications() {
     {
         let ctx = rt_coi.main_context();
         v8::scope_with_context!(scope, rt_coi.v8_isolate(), &ctx);
-        webidl::window_env::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let r1 = eval_json(
         &mut rt_coi,
@@ -619,7 +616,7 @@ async fn slice_a_round1_coi_warm_reuse_exceptions_and_insecure_notifications() {
     {
         let ctx = rt_coi.main_context();
         v8::scope_with_context!(scope, rt_coi.v8_isolate(), &ctx);
-        webidl::window_env::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let r2 = eval_json(
         &mut rt_coi,

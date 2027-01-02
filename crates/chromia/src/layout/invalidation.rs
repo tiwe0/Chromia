@@ -3,9 +3,10 @@
 //!
 //! Computed once per stylesheet compilation in `CompiledLayoutRuleIndex::build`
 //! so every localized DOM mutation can determine in O(1) whether it may affect
-//! `:has(...)` anchors, sibling combinators (`+`/`~`), structural child pseudos
+//! sibling combinators (`+`/`~`), structural child pseudos
 //! (`:first-child`, `:last-child`, `:nth-child`, etc.), `:empty`, or scoped
-//! ancestor structural/sibling compounds.
+//! ancestor structural/sibling compounds. What is in a `:has()` is the matter of
+//! [`super::dependencies`].
 
 use crate::css_selectors::ast::{Combinator, Component, PseudoClass, Selector, SimpleSelector};
 use crate::layout::bloom::{
@@ -88,22 +89,15 @@ impl ScopedKeyAcc {
         }
     }
 
-    pub(crate) fn finalize_into(
-        self,
-        filter: &mut AncestorFilterTable,
-        dst: &mut ScopedMaskSet,
-        register_missing: bool,
-    ) {
+    pub(crate) fn finalize_into(self, filter: &mut AncestorFilterTable, dst: &mut ScopedMaskSet) {
         if self.unscoped {
             dst.unscoped = true;
             dst.masks.clear();
             return;
         }
         for keys in self.key_sets {
-            if register_missing {
-                for k in &keys {
-                    filter.register_key(k);
-                }
+            for k in &keys {
+                filter.register_key(k);
             }
             dst.push_mask(filter.mask_for_keys(&keys));
         }
@@ -115,7 +109,6 @@ impl ScopedKeyAcc {
 #[derive(Default)]
 pub(crate) struct InvalidationBuilder {
     flags: StyleInvalidationFlags,
-    has_rules: ScopedKeyAcc,
     anc_forward: ScopedKeyAcc,
     anc_sibling: ScopedKeyAcc,
     anc_tail_last: ScopedKeyAcc,
@@ -131,32 +124,21 @@ impl InvalidationBuilder {
         self.flags.has_tail_general_pseudos |= inv.has_tail_general;
         self.flags.has_nth_of_selector |= inv.has_nth_of;
         self.flags.has_empty_pseudo |= inv.has_empty;
-        self.has_rules.merge(inv.has_rules);
         self.anc_forward.merge(inv.anc_forward);
         self.anc_sibling.merge(inv.anc_sibling);
         self.anc_tail_last.merge(inv.anc_tail_last);
         self.anc_tail_general.merge(inv.anc_tail_general);
     }
 
-    pub(crate) fn register_has_keys(&self, filter: &mut AncestorFilterTable) {
-        for keys in &self.has_rules.key_sets {
-            for k in keys {
-                filter.register_key(k);
-            }
-        }
-    }
-
     pub(crate) fn finish(mut self, filter: &mut AncestorFilterTable) -> StyleInvalidationFlags {
-        self.has_rules
-            .finalize_into(filter, &mut self.flags.has_rules, false);
         self.anc_forward
-            .finalize_into(filter, &mut self.flags.ancestor_forward, true);
+            .finalize_into(filter, &mut self.flags.ancestor_forward);
         self.anc_sibling
-            .finalize_into(filter, &mut self.flags.ancestor_sibling, true);
+            .finalize_into(filter, &mut self.flags.ancestor_sibling);
         self.anc_tail_last
-            .finalize_into(filter, &mut self.flags.ancestor_tail_last, true);
+            .finalize_into(filter, &mut self.flags.ancestor_tail_last);
         self.anc_tail_general
-            .finalize_into(filter, &mut self.flags.ancestor_tail_general, true);
+            .finalize_into(filter, &mut self.flags.ancestor_tail_general);
         self.flags
     }
 }
@@ -165,8 +147,6 @@ impl InvalidationBuilder {
 /// layout-affecting selectors.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct StyleInvalidationFlags {
-    /// Scoped `:has(...)` layout rule invalidation masks.
-    pub(crate) has_rules: ScopedMaskSet,
     /// True iff any layout rule contains `+` (`NextSibling`) or `~` (`SubsequentSibling`).
     pub(crate) has_sibling_rules: bool,
     /// True iff any layout rule contains a forward-positional structural pseudo
@@ -202,26 +182,6 @@ pub(crate) struct StyleInvalidationFlags {
 }
 
 impl StyleInvalidationFlags {
-    /// Return `true` iff at least one `:has(...)` layout rule is unscoped.
-    #[inline]
-    pub(crate) fn has_unscoped_has_rule(&self) -> bool {
-        self.has_rules.unscoped
-    }
-
-    /// Return `true` iff a mutation at a node whose inclusive ancestor mask
-    /// (`ancestor_mask.union(self_mask)`) is `inclusive_mask` could affect any
-    /// `:has(...)` layout rule in the stylesheet.
-    #[inline]
-    pub(crate) fn may_affect_has_rule(&self, inclusive_mask: AncestorMask) -> bool {
-        self.has_rules.matches(inclusive_mask)
-    }
-
-    /// Return `true` iff the stylesheet contains any `:has(...)` layout rules.
-    #[inline]
-    pub(crate) fn has_any_has_rules(&self) -> bool {
-        !self.has_rules.is_empty()
-    }
-
     /// Return `true` iff any ancestor structural or sibling rule exists.
     #[inline]
     pub(crate) fn has_any_ancestor_structural_or_sibling(&self) -> bool {
@@ -235,10 +195,6 @@ impl StyleInvalidationFlags {
 /// Summary extracted from a single compiled selector during index build.
 #[derive(Default)]
 pub(crate) struct SelectorInvalidationSummary {
-    /// Per-`:has(...)` occurrence required anchor/ancestor key sets, each
-    /// anchored strictly at that `:has(...)` compound's own position (never
-    /// borrowing keys from compounds to its right).
-    pub(crate) has_rules: ScopedKeyAcc,
     pub(crate) has_sibling_comb: bool,
     pub(crate) has_forward_structural: bool,
     pub(crate) has_tail_last: bool,
@@ -252,8 +208,8 @@ pub(crate) struct SelectorInvalidationSummary {
 }
 
 /// Analyze `selector` recursively (including inside `:is`, `:where`, `:not`,
-/// `:has`, and `:nth-child(... of ...)`) to collect all invalidation flags and
-/// per-occurrence scoped `:has(...)` / ancestor structural-sibling key sets.
+/// and `:nth-child(... of ...)`) to collect all invalidation flags and
+/// per-occurrence scoped ancestor structural-sibling key sets.
 pub(crate) fn analyze_selector_invalidation(selector: &Selector) -> SelectorInvalidationSummary {
     let mut summary = SelectorInvalidationSummary::default();
     scan_selector(
@@ -262,7 +218,6 @@ pub(crate) fn analyze_selector_invalidation(selector: &Selector) -> SelectorInva
             subject_in_ancestor: false,
             outer_anc: &[],
             outer_self: &[],
-            allow_has_own: true,
             allow_anc_own: true,
             in_not: false,
             nested_in_functional: false,
@@ -277,20 +232,19 @@ struct ScanScope<'a> {
     subject_in_ancestor: bool,
     outer_anc: &'a [AncestorKey],
     outer_self: &'a [AncestorKey],
-    allow_has_own: bool,
     allow_anc_own: bool,
     in_not: bool,
     nested_in_functional: bool,
     depth: usize,
 }
 
-struct CompoundSlice<'a> {
-    simples: Vec<&'a SimpleSelector>,
+pub(super) struct CompoundSlice<'a> {
+    pub(super) simples: Vec<&'a SimpleSelector>,
     /// Combinator to the left of this compound (connecting to `compounds[idx + 1]`).
-    left_comb: Option<Combinator>,
+    pub(super) left_comb: Option<Combinator>,
 }
 
-fn split_compounds(selector: &Selector) -> Vec<CompoundSlice<'_>> {
+pub(super) fn split_compounds(selector: &Selector) -> Vec<CompoundSlice<'_>> {
     let mut compounds: Vec<CompoundSlice<'_>> = Vec::new();
     let mut cur: Vec<&SimpleSelector> = Vec::new();
     for comp in selector.components() {
@@ -384,7 +338,6 @@ fn anchor_ancestor_keys(
 
 fn scan_selector(selector: &Selector, scope: ScanScope<'_>, out: &mut SelectorInvalidationSummary) {
     if scope.depth > 6 {
-        out.has_rules.mark_unscoped();
         out.has_sibling_comb = true;
         out.has_forward_structural = true;
         out.has_tail_last = true;
@@ -482,41 +435,6 @@ fn scan_selector(selector: &Selector, scope: ScanScope<'_>, out: &mut SelectorIn
                 PseudoClass::Empty => {
                     out.has_empty = true;
                 }
-                PseudoClass::Has(relatives) => {
-                    let rel_has_sibling = relatives.iter().any(|rel| {
-                        matches!(
-                            rel.combinator,
-                            Some(Combinator::NextSibling | Combinator::SubsequentSibling)
-                        )
-                    });
-                    let mut req_keys = combined_anc(&compounds, idx, &scope);
-                    if !rel_has_sibling {
-                        if idx == 0 {
-                            push_unique_keys(&mut req_keys, scope.outer_self);
-                        }
-                        if scope.allow_has_own && !scope.in_not {
-                            let own = compound_own_keys(compound, scope.depth);
-                            push_unique_keys(&mut req_keys, &own);
-                        }
-                    }
-                    out.has_rules.record(req_keys.clone());
-                    for rel in relatives {
-                        scan_selector(
-                            &rel.selector,
-                            ScanScope {
-                                subject_in_ancestor: true,
-                                outer_anc: &req_keys,
-                                outer_self: &[],
-                                allow_has_own: false,
-                                allow_anc_own: false,
-                                in_not: scope.in_not,
-                                nested_in_functional: true,
-                                depth: scope.depth + 1,
-                            },
-                            out,
-                        );
-                    }
-                }
                 PseudoClass::Is(list) | PseudoClass::Where(list) => {
                     scan_nested_list(
                         list,
@@ -607,7 +525,6 @@ fn scan_nested_list(
                 subject_in_ancestor: anchor_anc_idx.is_some(),
                 outer_anc: &child_anc,
                 outer_self: &child_self,
-                allow_has_own: false,
                 allow_anc_own,
                 in_not: child_in_not,
                 nested_in_functional: true,

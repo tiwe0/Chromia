@@ -228,7 +228,7 @@ pub(crate) fn install_html_canvas_element(scope: &mut v8::PinScope) {
 /// current realm (no-op in Workers or once native `HtmlCanvasElement` is
 /// registered by Wave 8).
 pub(super) fn install_html_canvas_methods(scope: &mut v8::PinScope) {
-    if WebIdlStore::get_template(scope, InterfaceId::HtmlCanvasElement).is_some() {
+    if WebIdlStore::is_registered(scope, InterfaceId::HtmlCanvasElement) {
         return;
     }
     let global = scope.get_current_context().global(scope);

@@ -1,46 +1,23 @@
-//! Native Rust DOM-arena visible text extraction for [`Page`].
+//! HTML of a page, and a rough version of its text.
 //!
-//! Traverses `<body>` (falling back to document root), skips `<script>`,
-//! `<style>`, `<noscript>`, `<template>`, `hidden` elements, and explicit
-//! inline `display: none` subtrees, inserts clean line breaks around block
-//! elements, and preserves `<pre>` whitespace verbatim.
+//! The rough text does not look at any style sheet, which is enough, and
+//! cheap, for the question of what kind of document the server sent
+//! ([`crate::page_verdict`]). What a person sees comes from [`crate::view`].
 
 use crate::dom::Dom;
 use crate::dom::node::{ElementData, NodeData, NodeId};
+use crate::dom::walk::Edge;
 use crate::page::Page;
-use std::collections::HashSet;
 
 pub(crate) const MAX_DOM_WALK_STEPS: usize = 500_000;
 
 fn find_body_or_root(dom: &Dom) -> NodeId {
-    let mut stack = vec![NodeId::DOCUMENT];
-    let mut visited = HashSet::with_capacity(64);
-    let mut steps = 0usize;
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        steps += 1;
-        if steps > MAX_DOM_WALK_STEPS {
-            break;
-        }
-        let Some(node) = dom.get(id) else { continue };
-        if let NodeData::Element(el) = &node.data
-            && el.name.local.eq_ignore_ascii_case("body")
-        {
-            return id;
-        }
-        let mut kids = Vec::new();
-        let mut child = node.first_child;
-        while let Some(c) = child {
-            kids.push(c);
-            child = dom.get(c).and_then(|n| n.next_sibling);
-        }
-        for c in kids.into_iter().rev() {
-            stack.push(c);
-        }
-    }
-    NodeId::DOCUMENT
+    dom.preorder(NodeId::DOCUMENT)
+        .find(|node| {
+            node.as_element()
+                .is_some_and(|el| el.name.local.eq_ignore_ascii_case("body"))
+        })
+        .map_or(NodeId::DOCUMENT, |node| node.id)
 }
 
 pub(crate) fn is_skipped_tag(tag: &str) -> bool {
@@ -148,23 +125,46 @@ fn push_inline_text(out: &mut String, text: &str, preserve_ws: bool) {
     }
 }
 
-/// Extract clean human-visible text from `dom` (starting at `<body>` or
-/// document root), excluding non-visible subtrees (`<script>`, `<style>`,
-/// `<noscript>`, `<template>`, `hidden`, inline `display: none`).
+/// Text of `dom` (starting at `<body>` or the document root) without what is
+/// never visible (`<script>`, `<style>`, `<noscript>`, `<template>`, `hidden`,
+/// inline `display: none`), and without a look at the style sheets.
 pub(crate) fn extract_visible_text(dom: &Dom) -> String {
-    let root = find_body_or_root(dom);
     let mut out = String::new();
-    let mut stack: Vec<(NodeId, bool)> = vec![(root, false)];
-    let mut visited = HashSet::with_capacity(128);
     let mut pre_depth = 0usize;
-    let mut steps = 0usize;
+    let mut edges = dom.edges(find_body_or_root(dom));
 
-    while let Some((id, is_exit)) = stack.pop() {
-        let Some(node) = dom.get(id) else { continue };
-        if is_exit {
-            if let NodeData::Element(el) = &node.data {
+    while let Some(edge) = edges.next() {
+        match edge {
+            Edge::Open(node) => match &node.data {
+                NodeData::Text(t) => push_inline_text(&mut out, t, pre_depth > 0),
+                NodeData::Element(el) => {
+                    if is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el) {
+                        edges.skip_children();
+                        continue;
+                    }
+                    if is_block_tag(&el.name.local) {
+                        push_newline(&mut out);
+                    }
+                    if el.name.local.eq_ignore_ascii_case("br") {
+                        push_newline(&mut out);
+                        edges.skip_children(); // scripts can add some
+                        continue;
+                    }
+                    if el.name.local.eq_ignore_ascii_case("pre") {
+                        pre_depth += 1;
+                    }
+                }
+                _ => {}
+            },
+            Edge::Close(node) => {
+                let Some(el) = node.as_element() else {
+                    continue;
+                };
+                if is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el) {
+                    continue;
+                }
                 if el.name.local.eq_ignore_ascii_case("pre") {
-                    pre_depth = pre_depth.saturating_sub(1);
+                    pre_depth -= 1;
                 }
                 if is_block_tag(&el.name.local) {
                     push_newline(&mut out);
@@ -175,83 +175,27 @@ pub(crate) fn extract_visible_text(dom: &Dom) -> String {
                     out.push(' ');
                 }
             }
-            continue;
-        }
-        if !visited.insert(id) {
-            continue;
-        }
-        steps += 1;
-        if steps > MAX_DOM_WALK_STEPS {
-            break;
-        }
-        match &node.data {
-            NodeData::Text(t) => push_inline_text(&mut out, t, pre_depth > 0),
-            NodeData::Element(el) => {
-                if is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el) {
-                    continue;
-                }
-                if el.name.local.eq_ignore_ascii_case("br") {
-                    push_newline(&mut out);
-                    continue;
-                }
-                if is_block_tag(&el.name.local) {
-                    push_newline(&mut out);
-                }
-                if el.name.local.eq_ignore_ascii_case("pre") {
-                    pre_depth += 1;
-                }
-                stack.push((id, true));
-                push_children_rev(dom, node.first_child, &mut stack);
-            }
-            NodeData::Document | NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
-                push_children_rev(dom, node.first_child, &mut stack);
-            }
-            NodeData::Comment(_)
-            | NodeData::DocumentType { .. }
-            | NodeData::ProcessingInstruction { .. } => {}
         }
     }
 
     out.trim().to_string()
 }
 
-fn push_children_rev(dom: &Dom, first: Option<NodeId>, stack: &mut Vec<(NodeId, bool)>) {
-    let mut kids = Vec::new();
-    let mut child = first;
-    while let Some(c) = child {
-        kids.push(c);
-        child = dom.get(c).and_then(|n| n.next_sibling);
-    }
-    for c in kids.into_iter().rev() {
-        stack.push((c, false));
-    }
-}
-
-/// Read visible text directly from `page`'s Rust DOM arena (zero JS eval).
-pub(crate) fn extract_page_visible_text(page: &mut Page) -> String {
-    let op_state = page.event_loop().runtime_mut().op_state();
-    let state = op_state.borrow();
-    state
-        .try_borrow::<crate::js_runtime::state::DomState>()
-        .map(|ds| extract_visible_text(&ds.dom))
-        .unwrap_or_default()
+/// The document element (`<html>`), or the document if it has none.
+pub(crate) fn document_element(dom: &Dom) -> NodeId {
+    let is_element = |id: &NodeId| dom.get(*id).is_some_and(|node| node.as_element().is_some());
+    let children = dom.children(NodeId::DOCUMENT);
+    children
+        .into_iter()
+        .find(is_element)
+        .unwrap_or(NodeId::DOCUMENT)
 }
 
 /// Serialize the document element (`<html>`, matching
 /// `document.documentElement.outerHTML`) directly from the Rust DOM arena
 /// without executing any JavaScript in V8's main world.
 pub(crate) fn serialize_document_element_html(dom: &Dom) -> String {
-    let mut child = dom.get(NodeId::DOCUMENT).and_then(|n| n.first_child);
-    while let Some(cid) = child {
-        let Some(node) = dom.get(cid) else {
-            break;
-        };
-        if matches!(node.data, NodeData::Element(_)) {
-            return dom.serialize_html(cid);
-        }
-        child = node.next_sibling;
-    }
-    dom.serialize_inner_html(NodeId::DOCUMENT)
+    dom.serialize_html(document_element(dom))
 }
 
 /// Serialize `page`'s full HTML directly from the Rust DOM arena (zero V8
@@ -268,6 +212,16 @@ pub(crate) fn serialize_page_html(page: &mut Page) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `<br>` takes no content from a parser, but scripts can give it some.
+    #[test]
+    fn content_of_a_line_break_is_not_shown() {
+        let mut dom = crate::html_parser::parse_html("<p>a<br>b</p>");
+        let line_break = dom.get_elements_by_tag_name(NodeId::DOCUMENT, "br")[0];
+        let text = dom.create_text("hidden".to_string());
+        dom.append_child(line_break, text);
+        assert_eq!(extract_visible_text(&dom).trim(), "a\nb");
+    }
 
     #[test]
     fn visible_text_strips_style_script_noscript_template_and_hidden() {

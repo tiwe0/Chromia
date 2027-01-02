@@ -1,22 +1,21 @@
-//! Shared-pool asynchronous subresource loader (`op_fetch_resource_async`) for
-//! dynamic `<script>` and `<link rel="stylesheet">` elements.
+//! Shared-pool asynchronous subresource loader ([`Resource`]) for dynamic
+//! `<script>` and `<link rel="stylesheet">` elements.
 //!
 //! Unlike [`super::op_net_fetch_sync`] (which spawns a blocking OS thread +
-//! cold TLS pool per call and is capped at 30 fetches), this op reuses the
+//! cold TLS pool per call and is capped at 30 fetches), this reuses the
 //! thread-local shared [`crate::net::HttpClient`] directly so dozens of
 //! dynamic webpack/Vite script chunks multiplex concurrently over existing
 //! HTTP/2 connections with Chrome-accurate `Sec-Fetch-*` headers, exact
 //! `script-src-elem` / `style-src-elem` CSP enforcement (with nonce support),
 //! ad/tracker filtering, `data:` / `blob:` fast paths, and bounded concurrency.
 
-use super::{check_csp, fetch_client, tab_id_from_op_state, track_active_resource};
+use super::{check_csp, track_active_resource};
+use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::net::csp::Directive;
 use crate::net::intercept_hooks::{self, HookMeta};
-use crate::net::{PolicyDecision, ResourceType};
-use deno_core::{OpState, op2};
-use serde::Serialize;
+use crate::net::{HttpClient, PolicyDecision, ResourceType};
+use crate::script_runner::{DecodedDataUri, decode_data_script_uri, decode_data_uri, is_data_uri};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -76,21 +75,12 @@ fn sanitize_referer(raw: &str) -> Option<(String, String)> {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum ResourceKind {
+pub(crate) enum ResourceKind {
     Script,
     Style,
 }
 
 impl ResourceKind {
-    fn from_str(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.eq_ignore_ascii_case("style") || trimmed.eq_ignore_ascii_case("stylesheet") {
-            Self::Style
-        } else {
-            Self::Script
-        }
-    }
-
     fn csp_directive(self) -> Directive {
         match self {
             Self::Script => Directive::ScriptSrcElem,
@@ -127,392 +117,259 @@ impl ResourceKind {
     }
 }
 
-/// Result returned to native `spa_loader` callbacks from [`op_fetch_resource_async`].
-#[derive(Debug, Clone, Serialize)]
-pub struct ResourceFetchResult {
-    pub ok: bool,
-    pub status: u16,
-    pub body: String,
-    pub final_url: String,
-    pub blocked: bool,
-}
-
-impl ResourceFetchResult {
-    fn ok(status: u16, body: String, final_url: String) -> Self {
-        Self {
-            ok: true,
-            status,
-            body,
-            final_url,
-            blocked: false,
-        }
-    }
-
-    fn failed(status: u16, final_url: String) -> Self {
-        Self {
-            ok: false,
-            status,
-            body: String::new(),
-            final_url,
-            blocked: false,
-        }
-    }
-
-    fn blocked(final_url: String) -> Self {
-        Self {
-            ok: false,
-            status: 0,
-            body: String::new(),
-            final_url,
-            blocked: true,
-        }
-    }
-}
-
 fn is_blob_uri(raw: &str) -> bool {
     let trimmed = raw.trim();
     trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("blob:")
 }
 
-fn resolve_data_resource(
-    url: &str,
-    kind: ResourceKind,
-    nonce: Option<&str>,
-) -> ResourceFetchResult {
-    let trimmed = url.trim();
-    let csp_url = Url::parse(trimmed)
-        .or_else(|_| Url::parse("data:,"))
-        .expect("static data:, URL is valid");
-    if let Err(violated) = check_csp(kind.csp_directive(), &csp_url, nonce, false) {
-        tracing::debug!(
-            url = %trimmed,
-            directive = violated,
-            "[op_fetch_resource_async] data: resource blocked by CSP"
-        );
-        return ResourceFetchResult::blocked(trimmed.to_string());
-    }
-    let decoded = match kind {
-        ResourceKind::Script => crate::script_runner::decode_data_script_uri(trimmed),
-        ResourceKind::Style => crate::script_runner::decode_data_uri(trimmed).map(|d| d.body),
-    };
-    match decoded {
-        Some(body) if body.len() <= MAX_RESOURCE_BODY_BYTES => {
-            ResourceFetchResult::ok(200, body, trimmed.to_string())
-        }
-        _ => ResourceFetchResult::failed(0, trimmed.to_string()),
-    }
+/// A script or style sheet that an element of the page asks for.
+pub(crate) struct Resource {
+    pub(crate) kind: ResourceKind,
+    pub(crate) url: String,
+    /// The address of the page.
+    pub(crate) referer: String,
+    pub(crate) nonce: String,
+    pub(crate) tab_id: Option<String>,
+    /// The client of the page.
+    pub(crate) client: Option<HttpClient>,
 }
 
-fn resolve_blob_resource(
-    url: &str,
-    kind: ResourceKind,
-    nonce: Option<&str>,
-) -> ResourceFetchResult {
-    let trimmed = url.trim();
-    let csp_url = Url::parse(trimmed)
-        .or_else(|_| Url::parse("blob:null/0"))
-        .expect("static blob URL is valid");
-    if let Err(violated) = check_csp(kind.csp_directive(), &csp_url, nonce, false) {
-        tracing::debug!(
-            url = %trimmed,
-            directive = violated,
-            "[op_fetch_resource_async] blob: resource blocked by CSP"
-        );
-        return ResourceFetchResult::blocked(trimmed.to_string());
-    }
-    let Some((bytes, _content_type)) =
-        crate::js_runtime::extensions::worker_ext::get_blob_bytes(trimmed)
-    else {
-        return ResourceFetchResult::failed(404, trimmed.to_string());
-    };
-    if bytes.len() > MAX_RESOURCE_BODY_BYTES {
-        return ResourceFetchResult::failed(0, trimmed.to_string());
-    }
-    let body = String::from_utf8_lossy(&bytes).into_owned();
-    ResourceFetchResult::ok(200, body, trimmed.to_string())
-}
-
-/// Asynchronously fetch a dynamic `<script>` or `<link rel="stylesheet">` over
-/// the page's shared HTTP/2 `HttpClient` pool with exact `script-src-elem` /
-/// `style-src-elem` CSP enforcement, ad/tracker filtering, `data:`/`blob:`
-/// fast paths, per-page safety budget, and bounded stream concurrency.
-#[op2(async(deferred), fast)]
-#[serde]
-pub async fn op_fetch_resource_async(
-    state: Rc<RefCell<OpState>>,
-    #[string] url: String,
-    #[string] referer: String,
-    #[string] kind: String,
-    #[string] nonce: String,
-) -> ResourceFetchResult {
-    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::OpFetchResourceAsync);
-    let tab_id = tab_id_from_op_state(&state.borrow());
-    let res_kind = ResourceKind::from_str(&kind);
-    let trimmed_nonce = nonce.trim();
-    let nonce_opt = (!trimmed_nonce.is_empty()).then_some(trimmed_nonce);
-
-    // 1. Inline `data:` URI fast path (zero HTTP, enforces CSP + 16 MiB cap).
-    if crate::script_runner::is_data_uri(&url) {
-        return resolve_data_resource(&url, res_kind, nonce_opt);
-    }
-
-    // 2. Local `blob:` URI fast path (zero HTTP, enforces CSP + 16 MiB cap).
-    if is_blob_uri(&url) {
-        return resolve_blob_resource(&url, res_kind, nonce_opt);
-    }
-
-    // 3. Resolve relative/absolute HTTP(S) URL against referer; reject other schemes.
-    let Some(resolved_url) = crate::script_runner::resolve_http_url(&referer, &url) else {
-        tracing::debug!(url = %url, referer = %referer, "[op_fetch_resource_async] bad URL");
-        return ResourceFetchResult::failed(0, url);
-    };
-
-    // 4. Enforce exact `script-src-elem` / `style-src-elem` CSP (with nonce).
-    let Ok(parsed) = Url::parse(&resolved_url) else {
-        return ResourceFetchResult::failed(0, resolved_url);
-    };
-    if let Err(violated) = check_csp(res_kind.csp_directive(), &parsed, nonce_opt, false) {
-        tracing::debug!(url = %resolved_url, directive = violated, "[op_fetch_resource_async] CSP blocked");
-        return ResourceFetchResult::blocked(resolved_url);
-    }
-
-    // 5. Ad/tracker resource blocker check before acquiring a concurrency slot.
-    let req_type =
-        crate::net::blocker::classify_request_type(&resolved_url, Some(res_kind.blocker_hint()));
-    if crate::net::blocker::should_block(&resolved_url, &referer, req_type) {
-        tracing::debug!(url = %resolved_url, "[op_fetch_resource_async] adblock filtered");
-        return ResourceFetchResult::blocked(resolved_url);
-    }
-
-    // 6. Enforce per-page async resource safety cap.
-    let count = ASYNC_RESOURCE_COUNT.with(|c| {
-        let cur = c.get();
-        c.set(cur.saturating_add(1));
-        cur
-    });
-    if count >= MAX_ASYNC_RESOURCES_PER_PAGE {
-        tracing::warn!(limit = MAX_ASYNC_RESOURCES_PER_PAGE, url = %resolved_url, "[op_fetch_resource_async] page limit exceeded");
-        return ResourceFetchResult::failed(0, resolved_url);
-    }
-
-    // 7. Clone the thread-local shared HttpClient (reuses warm HTTP/2 pools!).
-    let client = match fetch_client() {
-        Some(c) => c,
-        None => match crate::net::HttpClient::new(&crate::stealth::chrome_160_linux()) {
-            Ok(c) => c,
-            Err(_) => return ResourceFetchResult::failed(0, resolved_url),
-        },
-    };
-    let sanitized_ref = sanitize_referer(&referer);
-    let origin = sanitized_ref.as_ref().map(|(o, _)| o.clone());
-    let clean_referer = sanitized_ref
-        .as_ref()
-        .map(|(_, u)| u.clone())
-        .unwrap_or_default();
-    let mut extra_headers = vec![
-        (
-            "sec-fetch-dest".to_string(),
-            res_kind.sec_fetch_dest().to_string(),
-        ),
-        ("sec-fetch-mode".to_string(), "no-cors".to_string()),
-        ("accept".to_string(), res_kind.accept_header().to_string()),
-    ];
-    if !clean_referer.is_empty() {
-        extra_headers.push(("referer".to_string(), clean_referer.clone()));
-    }
-
-    let policy_type = res_kind.policy_resource_type();
-    match intercept_hooks::check_policy(&client, "GET", &resolved_url, policy_type) {
-        PolicyDecision::Block => return ResourceFetchResult::blocked(resolved_url),
-        PolicyDecision::Mock(payload) => {
-            let mock_resp = intercept_hooks::response_from_mock(&resolved_url, payload);
-            intercept_hooks::record_mock_capture(
-                &client,
-                tab_id.as_deref(),
-                "GET",
-                &resolved_url,
-                Some(&extra_headers),
-                None,
-                &mock_resp,
-            );
-            return ResourceFetchResult::ok(mock_resp.status, mock_resp.text(), mock_resp.url);
+impl Resource {
+    /// Its text if that needs no request, as it is in a `data:` or `blob:` address.
+    /// An `Err` if it is not there, or if the policy of the page forbids it.
+    pub(crate) fn at_hand(&self) -> Option<Result<String, ()>> {
+        let url = self.url.trim();
+        let is_data = is_data_uri(url);
+        if !is_data && !is_blob_uri(url) {
+            return None;
         }
-        PolicyDecision::Allow => {}
+        let Ok(parsed) = Url::parse(url) else {
+            return Some(Err(()));
+        };
+        if !self.is_allowed(&parsed) {
+            return Some(Err(()));
+        }
+        let text = match (is_data, self.kind) {
+            (true, ResourceKind::Script) => decode_data_script_uri(url),
+            (true, ResourceKind::Style) => decode_data_uri(url).map(DecodedDataUri::into_text),
+            (false, _) => get_blob_bytes(url)
+                .filter(|(bytes, _)| bytes.len() <= MAX_RESOURCE_BODY_BYTES)
+                .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned()),
+        };
+        Some(
+            text.filter(|text| text.len() <= MAX_RESOURCE_BODY_BYTES)
+                .ok_or(()),
+        )
     }
-    if let Some(cached) = intercept_hooks::try_subresource_cache_hit(
-        &client,
-        HookMeta {
-            resource_type: Some(policy_type),
-            tab_id: tab_id.as_deref(),
+
+    /// Whether `script-src-elem` / `style-src-elem` allows it to come from `url`.
+    /// The page hears of it if not.
+    fn is_allowed(&self, url: &Url) -> bool {
+        let nonce = Some(self.nonce.trim()).filter(|nonce| !nonce.is_empty());
+        let allowed = check_csp(self.kind.csp_directive(), url, nonce, false);
+        if let Err(directive) = allowed {
+            tracing::debug!(%url, directive, "[resource] blocked by CSP");
+        }
+        allowed.is_ok()
+    }
+
+    /// Whether the blocker for ads and trackers filters a request for `url`.
+    fn is_filtered(&self, url: &str, referer: &str) -> bool {
+        let hint = Some(self.kind.blocker_hint());
+        let kind = crate::net::blocker::classify_request_type(url, hint);
+        let is_filtered = crate::net::blocker::should_block(url, referer, kind);
+        if is_filtered {
+            tracing::debug!(url, "[resource] adblock filtered");
+        }
+        is_filtered
+    }
+
+    /// Fetch its text over the page's shared HTTP/2 `HttpClient` pool with CSP
+    /// enforcement, ad/tracker filtering, per-page safety budget, and bounded
+    /// stream concurrency.
+    pub(crate) async fn load(self) -> Result<String, ()> {
+        let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::ResourceFetch);
+
+        // 1. Resolve relative/absolute HTTP(S) URL against referer; reject other schemes.
+        let Some(resolved_url) = crate::script_runner::resolve_http_url(&self.referer, &self.url)
+        else {
+            tracing::debug!(url = %self.url, referer = %self.referer, "[resource] bad URL");
+            return Err(());
+        };
+
+        // 2. Enforce exact `script-src-elem` / `style-src-elem` CSP (with nonce).
+        let parsed = Url::parse(&resolved_url).map_err(drop)?;
+        if !self.is_allowed(&parsed) {
+            return Err(());
+        }
+
+        // 3. Ad/tracker resource blocker check before acquiring a concurrency slot.
+        if self.is_filtered(&resolved_url, &self.referer) {
+            return Err(());
+        }
+
+        // 4. Enforce per-page async resource safety cap.
+        let count = ASYNC_RESOURCE_COUNT.with(|c| {
+            let cur = c.get();
+            c.set(cur.saturating_add(1));
+            cur
+        });
+        if count >= MAX_ASYNC_RESOURCES_PER_PAGE {
+            tracing::warn!(limit = MAX_ASYNC_RESOURCES_PER_PAGE, url = %resolved_url, "[resource] page limit exceeded");
+            return Err(());
+        }
+
+        // 5. The client of the page has warm HTTP/2 connections.
+        let client = match &self.client {
+            Some(client) => client,
+            None => &HttpClient::new(&crate::stealth::chrome_160_linux()).map_err(drop)?,
+        };
+        let semaphore = ASYNC_RESOURCE_SEMAPHORE.with(|s| s.borrow().clone());
+        let start_gen = current_async_resource_gen();
+
+        // Hold ActiveFetchGuard across semaphore wait + HTTP fetch + redirects so
+        // `active_resource_count()` tracks every in-flight dynamic subresource.
+        let _active_fetch_guard = track_active_resource();
+        let fetched = tokio::time::timeout(
+            RESOURCE_FETCH_TIMEOUT,
+            self.follow(client, resolved_url.clone(), &semaphore, start_gen),
+        )
+        .await;
+        fetched.unwrap_or_else(|_| {
+            tracing::debug!(url = %resolved_url, "[resource] timed out");
+            Err(())
+        })
+    }
+
+    /// The text at `url`, or where the server leads from there.
+    async fn follow(
+        &self,
+        client: &HttpClient,
+        mut url: String,
+        semaphore: &Semaphore,
+        start_gen: u64,
+    ) -> Result<String, ()> {
+        let sanitized_ref = sanitize_referer(&self.referer);
+        let (origin, clean_referer) = sanitized_ref.unzip();
+        let clean_referer = clean_referer.unwrap_or_default();
+        let mut extra_headers = vec![
+            (
+                "sec-fetch-dest".to_string(),
+                self.kind.sec_fetch_dest().to_string(),
+            ),
+            ("sec-fetch-mode".to_string(), "no-cors".to_string()),
+            ("accept".to_string(), self.kind.accept_header().to_string()),
+        ];
+        if !clean_referer.is_empty() {
+            extra_headers.push(("referer".to_string(), clean_referer.clone()));
+        }
+        let meta = HookMeta {
+            resource_type: Some(self.kind.policy_resource_type()),
+            tab_id: self.tab_id.as_deref(),
             skip_policy: true,
             skip_capture: false,
             skip_download_capture: true,
-        },
-        "GET",
-        &resolved_url,
-        &extra_headers,
-    ) {
-        return ResourceFetchResult::ok(
-            cached.status,
-            String::from_utf8_lossy(&cached.body).into_owned(),
-            resolved_url,
-        );
-    }
-
-    let semaphore = ASYNC_RESOURCE_SEMAPHORE.with(|s| s.borrow().clone());
-    let start_gen = current_async_resource_gen();
-
-    // Hold ActiveFetchGuard across semaphore wait + HTTP fetch + redirects so
-    // `active_resource_count()` tracks every in-flight dynamic subresource.
-    let _active_fetch_guard = track_active_resource();
-    let nonce_owned = nonce_opt.map(str::to_owned);
-    let url_for_timeout = resolved_url.clone();
-
-    let fetched = tokio::time::timeout(RESOURCE_FETCH_TIMEOUT, async move {
-        let Ok(_permit) = semaphore.acquire_owned().await else {
-            return ResourceFetchResult::failed(0, resolved_url);
         };
-        if current_async_resource_gen() != start_gen {
-            return ResourceFetchResult::failed(0, resolved_url);
-        }
-        let mut current_url = resolved_url;
+
+        let mut permit = None;
         for hop in 0..=MAX_RESOURCE_REDIRECTS {
-            let resp = match client
-                .send_fetch_with_meta(
-                    "GET",
-                    &current_url,
-                    None,
-                    &extra_headers,
-                    origin.as_deref(),
-                    HookMeta {
-                        resource_type: Some(policy_type),
-                        tab_id: tab_id.as_deref(),
-                        skip_policy: true,
-                        skip_capture: false,
-                        skip_download_capture: true,
-                    },
-                )
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::debug!(url = %current_url, error = %e, "[op_fetch_resource_async] net error");
-                    return ResourceFetchResult::failed(0, current_url);
-                }
-            };
+            if let Some(text) = self.without_network(client, &url, meta, &extra_headers)? {
+                return Ok(text);
+            }
+            if permit.is_none() {
+                permit = Some(semaphore.acquire().await.map_err(drop)?);
+            }
+            if current_async_resource_gen() != start_gen {
+                return Err(());
+            }
+            let answer = client.send_fetch_with_meta(
+                "GET",
+                &url,
+                None,
+                &extra_headers,
+                origin.as_deref(),
+                meta,
+            );
+            let answer = answer.await.map_err(|error| {
+                tracing::debug!(%url, %error, "[resource] net error");
+            })?;
             // Bail immediately if a navigation/warm-reuse rotated the page while
             // this fetch was in flight so stale redirects never evaluate CSP
             // against the new document's policy or pollute its violation queue.
             if current_async_resource_gen() != start_gen {
-                return ResourceFetchResult::failed(0, current_url);
+                return Err(());
             }
-            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) && hop < MAX_RESOURCE_REDIRECTS
-                && let Some(loc) = resp.headers.get("location") {
-                    let Some(next_url) = crate::script_runner::resolve_http_url(&current_url, loc)
-                    else {
-                        return ResourceFetchResult::failed(0, current_url);
-                    };
-                    let Ok(next_parsed) = Url::parse(&next_url) else {
-                        return ResourceFetchResult::failed(0, next_url);
-                    };
-                    if check_csp(
-                        res_kind.csp_directive(),
-                        &next_parsed,
-                        nonce_owned.as_deref(),
-                        false,
-                    )
-                    .is_err()
-                    {
-                        return ResourceFetchResult::blocked(next_url);
-                    }
-                    let hop_type = crate::net::blocker::classify_request_type(
-                        &next_url,
-                        Some(res_kind.blocker_hint()),
-                    );
-                    if crate::net::blocker::should_block(&next_url, &clean_referer, hop_type) {
-                        return ResourceFetchResult::blocked(next_url);
-                    }
-                    match intercept_hooks::check_policy(&client, "GET", &next_url, policy_type) {
-                        PolicyDecision::Block => return ResourceFetchResult::blocked(next_url),
-                        PolicyDecision::Mock(payload) => {
-                            let mock_resp = intercept_hooks::response_from_mock(&next_url, payload);
-                            intercept_hooks::record_mock_capture(
-                                &client,
-                                tab_id.as_deref(),
-                                "GET",
-                                &next_url,
-                                Some(&extra_headers),
-                                None,
-                                &mock_resp,
-                            );
-                            return ResourceFetchResult::ok(
-                                mock_resp.status,
-                                mock_resp.text(),
-                                mock_resp.url,
-                            );
-                        }
-                        PolicyDecision::Allow => {}
-                    }
-                    if let Some(cached) = intercept_hooks::try_subresource_cache_hit(
-                        &client,
-                        HookMeta {
-                            resource_type: Some(policy_type),
-                            tab_id: tab_id.as_deref(),
-                            skip_policy: true,
-                            skip_capture: false,
-                            skip_download_capture: true,
-                        },
-                        "GET",
-                        &next_url,
-                        &extra_headers,
-                    ) {
-                        return ResourceFetchResult::ok(
-                            cached.status,
-                            String::from_utf8_lossy(&cached.body).into_owned(),
-                            next_url,
-                        );
-                    }
-                    current_url = next_url;
-                    continue;
+            let is_redirect = matches!(answer.status, 301 | 302 | 303 | 307 | 308);
+            let location = answer.headers.get("location").filter(|_| is_redirect);
+            if let Some(location) = location
+                && hop < MAX_RESOURCE_REDIRECTS
+            {
+                let next = crate::script_runner::resolve_http_url(&url, location).ok_or(())?;
+                let parsed = Url::parse(&next).map_err(drop)?;
+                if !self.is_allowed(&parsed) || self.is_filtered(&next, &clean_referer) {
+                    return Err(());
                 }
-            if resp.body.len() > MAX_RESOURCE_BODY_BYTES {
-                tracing::warn!(url = %resp.url, bytes = resp.body.len(), "[op_fetch_resource_async] body > 16MiB");
-                return ResourceFetchResult::failed(resp.status, resp.url);
+                url = next;
+                continue;
             }
-            if !resp.ok() {
-                return ResourceFetchResult::failed(resp.status, resp.url);
+            if answer.body.len() > MAX_RESOURCE_BODY_BYTES {
+                tracing::warn!(url = %answer.url, bytes = answer.body.len(), "[resource] body > 16MiB");
+                return Err(());
             }
-            return ResourceFetchResult::ok(resp.status, resp.text(), resp.url);
+            return answer.ok().then(|| answer.text()).ok_or(());
         }
-        ResourceFetchResult::failed(0, current_url)
-    })
-    .await;
+        Err(())
+    }
 
-    match fetched {
-        Ok(res) => res,
-        Err(_) => {
-            tracing::debug!(url = %url_for_timeout, "[op_fetch_resource_async] timed out");
-            ResourceFetchResult::failed(0, url_for_timeout)
+    /// The text at `url` if nobody has to be asked for it: a mocked answer, or one
+    /// in the cache. An `Err` if the request is blocked.
+    fn without_network(
+        &self,
+        client: &HttpClient,
+        url: &str,
+        meta: HookMeta<'_>,
+        extra_headers: &[(String, String)],
+    ) -> Result<Option<String>, ()> {
+        let policy_type = self.kind.policy_resource_type();
+        match intercept_hooks::check_policy(client, "GET", url, policy_type) {
+            PolicyDecision::Block => return Err(()),
+            PolicyDecision::Mock(payload) => {
+                let answer = intercept_hooks::response_from_mock(url, payload);
+                intercept_hooks::record_mock_capture(
+                    client,
+                    self.tab_id.as_deref(),
+                    "GET",
+                    url,
+                    Some(extra_headers),
+                    None,
+                    &answer,
+                );
+                return Ok(Some(answer.text()));
+            }
+            PolicyDecision::Allow => {}
         }
+        let cached =
+            intercept_hooks::try_subresource_cache_hit(client, meta, "GET", url, extra_headers);
+        Ok(cached.map(|cached| String::from_utf8_lossy(&cached.body).into_owned()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ASYNC_RESOURCE_COUNT, ResourceKind, current_async_resource_gen, is_blob_uri,
+        ASYNC_RESOURCE_COUNT, Resource, ResourceKind, current_async_resource_gen, is_blob_uri,
         reset_async_resource_count, sanitize_referer,
     };
     use crate::net::csp::Directive;
 
     #[test]
     fn resource_kind_maps_headers_and_csp_directives() {
-        let script = ResourceKind::from_str("script");
+        let script = ResourceKind::Script;
         assert_eq!(script.csp_directive(), Directive::ScriptSrcElem);
         assert_eq!(script.sec_fetch_dest(), "script");
         assert_eq!(script.accept_header(), "*/*");
 
-        let style = ResourceKind::from_str("style");
+        let style = ResourceKind::Style;
         assert_eq!(style.csp_directive(), Directive::StyleSrcElem);
         assert_eq!(style.sec_fetch_dest(), "style");
         assert_eq!(style.accept_header(), "text/css,*/*;q=0.1");
@@ -520,6 +377,30 @@ mod tests {
         assert!(is_blob_uri("blob:https://x.com/abc"));
         assert!(is_blob_uri("  BLOB:https://x.com/abc"));
         assert!(!is_blob_uri("https://x.com/blob.js"));
+    }
+
+    #[test]
+    fn only_what_is_in_the_address_is_at_hand() {
+        let at_hand = |kind, url: &str| {
+            let resource = Resource {
+                kind,
+                url: url.into(),
+                referer: "https://x.com/".into(),
+                nonce: String::new(),
+                tab_id: None,
+                client: None,
+            };
+            resource.at_hand()
+        };
+        let script = at_hand(ResourceKind::Script, " data:text/javascript,go()");
+        assert_eq!(script, Some(Ok("go()".into())));
+        let style = at_hand(ResourceKind::Style, "data:text/css;base64,cHt9");
+        assert_eq!(style, Some(Ok("p{}".into())));
+        assert_eq!(
+            at_hand(ResourceKind::Script, "blob:https://x.com/nobody-knows-it"),
+            Some(Err(()))
+        );
+        assert_eq!(at_hand(ResourceKind::Script, "https://x.com/a.js"), None);
     }
 
     #[test]

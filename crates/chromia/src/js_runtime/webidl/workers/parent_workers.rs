@@ -11,17 +11,18 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::parent_pump::{
-    call_post_op, call_terminate_op, clear_worker_id, enqueue_error_event, read_worker_id,
-    spawn_worker_thread, start_parent_pump,
+    call_post_op, call_terminate_op, clear_worker_id, enqueue_error_event, listen, read_worker_id,
+    spawn_worker_thread,
 };
 use super::{
-    get_handler_slot, resolve_worker_script, resolve_worker_url, serialize_wire_json,
-    set_handler_slot, validate_transfer_arg,
+    get_handler_slot, resolve_worker_script, serialize_wire_json, set_handler_slot,
+    validate_transfer_arg,
 };
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_prop, v8_str,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error, to_rust_string, try_get_prop, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const PRIV_W_ONMESSAGE: &str = "__chromia_w_onmessage__";
@@ -76,6 +77,16 @@ fn parse_worker_options_dict(
     Some((name, is_module))
 }
 
+/// The address of the script of a new worker, or an exception.
+fn worker_url(scope: &mut v8::PinScope, written: &str, interface: &str) -> Option<String> {
+    let url = resolve_url(scope, written);
+    if url.is_none() {
+        let message = format!("Failed to construct '{interface}': '{written}' is not a valid URL.");
+        throw_dom_exception(scope, &message, "SyntaxError");
+    }
+    url.map(Into::into)
+}
+
 // ---------------------------------------------------------------------------
 // `Worker` (`501`)
 // ---------------------------------------------------------------------------
@@ -115,7 +126,9 @@ fn worker_ctor<'s>(
         (String::new(), false)
     };
 
-    let resolved_url = resolve_worker_url(scope, &raw_url);
+    let Some(resolved_url) = worker_url(scope, &raw_url, "Worker") else {
+        return;
+    };
     let state = Rc::new(RefCell::new(WorkerState { id: 0 }));
     let this = args.this();
     WebIdlStore::wrap(scope, this, InterfaceId::Worker, Rc::clone(&state));
@@ -142,7 +155,7 @@ fn worker_ctor<'s>(
         return;
     }
     state.borrow_mut().id = wid;
-    start_parent_pump(scope, this, false);
+    listen(scope, this, false);
 }
 
 fn worker_post_message<'s>(
@@ -309,6 +322,9 @@ fn shared_worker_ctor<'s>(
         (s, false)
     };
 
+    let Some(resolved_url) = worker_url(scope, &raw_url, "SharedWorker") else {
+        return;
+    };
     let Some(mc_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageChannel) else {
         return;
     };
@@ -328,7 +344,6 @@ fn shared_worker_ctor<'s>(
     set_private(scope, this, PRIV_SW_PORT, user_port.into());
     set_private(scope, this, PRIV_SW_BRIDGE, bridge_port.into());
 
-    let resolved_url = resolve_worker_url(scope, &raw_url);
     let script = resolve_worker_script(scope, &resolved_url);
     if script.is_empty() {
         enqueue_error_event(
@@ -391,7 +406,7 @@ fn shared_worker_ctor<'s>(
         let _ = bridge_port.set(scope, k.into(), on_msg.into());
     }
 
-    start_parent_pump(scope, this, true);
+    listen(scope, this, true);
 }
 
 fn sw_get_port<'s>(

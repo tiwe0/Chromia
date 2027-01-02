@@ -1,6 +1,9 @@
+use crate::css_selectors::completely;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::budget_tree::BudgetedLayoutTree;
+use crate::layout::changes::Changes;
+use crate::layout::dependencies::Dependencies;
 use crate::layout::engine_subtree::CachedNodeMeta;
 use crate::layout::fast_hash::DenseBitSet;
 use crate::layout::query::{
@@ -10,14 +13,8 @@ use crate::layout::resolve::ResolveContext;
 use crate::layout::rule_index::CompiledLayoutRuleIndex;
 use crate::layout::rules::LayoutRule;
 use crate::layout::viewport::Viewport;
+use std::sync::Arc;
 use taffy::prelude::*;
-
-/// Step limit for the iterative DOM walk in `build_node`. A correct DOM has
-/// at most `nodes.len()` unique ids; if the walker takes more steps than this
-/// it is iterating a cycle and we panic with a clear message rather than
-/// running until OS abort. 100K is several orders of magnitude beyond any
-/// real document.
-pub(crate) const LAYOUT_BUILD_LIMIT: usize = 100_000;
 
 /// The layout engine. Converts a DOM + styles into positioned elements.
 pub struct LayoutEngine {
@@ -39,15 +36,17 @@ pub struct LayoutEngine {
     /// Reusable LIFO scratch buffer for pre-collected parent child-rule indices.
     pub(crate) parent_cand_buf: Vec<u32>,
     viewport: Viewport,
-    dirty: bool,
-    dirty_full: bool,
-    pub(crate) dirty_style: Vec<NodeId>,
-    pub(crate) dirty_children: Vec<NodeId>,
+    pub(crate) dirty: bool,
+    /// Whether the next layout has to begin anew, and not with [`Changes`].
+    pub(crate) dirty_full: bool,
+    pub(crate) changes: Changes,
+    /// Those of the rules of the last layout.
+    pub(crate) dependencies: Arc<Dependencies>,
     last_rules_len: usize,
     last_rules_version: u64,
     last_root_doc: NodeId,
     last_quirks_mode: bool,
-    generation: u64,
+    pub(crate) generation: u64,
     root_taffy: Option<taffy::NodeId>,
     incremental_passes: u64,
     full_rebuilds: u64,
@@ -67,8 +66,8 @@ impl LayoutEngine {
             viewport,
             dirty: true,
             dirty_full: true,
-            dirty_style: Vec::new(),
-            dirty_children: Vec::new(),
+            changes: Changes::default(),
+            dependencies: Arc::default(),
             last_rules_len: 0,
             last_rules_version: 0,
             last_root_doc: NodeId::DOCUMENT,
@@ -99,31 +98,9 @@ impl LayoutEngine {
         }
     }
 
-    /// Mark layout as dirty (forces a full rebuild on the next layout pass).
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-        self.dirty_full = true;
-        self.generation = self.generation.wrapping_add(1);
-    }
-
-    /// Queue a localized style, class, attribute, or text-content mutation on
-    /// `node_id` for incremental restyle without forcing a full-tree rebuild.
-    pub fn mark_node_style_dirty(&mut self, node_id: NodeId) {
-        self.dirty = true;
-        self.generation = self.generation.wrapping_add(1);
-        if !self.dirty_full {
-            self.dirty_style.push(node_id);
-        }
-    }
-
-    /// Queue a localized child-list structural mutation on `parent_id` for
-    /// incremental dirty-subtree update without forcing a full-tree rebuild.
-    pub fn mark_children_dirty(&mut self, parent_id: NodeId) {
-        self.dirty = true;
-        self.generation = self.generation.wrapping_add(1);
-        if !self.dirty_full {
-            self.dirty_children.push(parent_id);
-        }
+    /// The document of the last layout pass.
+    pub(crate) fn document(&self) -> NodeId {
+        self.last_root_doc
     }
 
     /// Number of incremental layout passes completed by this engine.
@@ -197,7 +174,24 @@ impl LayoutEngine {
 
     /// Compute layout for `root_doc` using a cached [`CompiledLayoutRuleIndex`]
     /// (avoids rebuilding selector buckets and re-parsing static CSS rules).
+    ///
+    /// If the script that asks has to end meanwhile, rules may be missing in the
+    /// result, so the next one who asks gets another.
     pub fn compute_for_root_with_index(
+        &mut self,
+        dom: &Dom,
+        root_doc: NodeId,
+        rule_index: &CompiledLayoutRuleIndex,
+        rules_version: u64,
+    ) {
+        let ((), is_complete) =
+            completely(|| self.lay_out(dom, root_doc, rule_index, rules_version));
+        if !is_complete {
+            self.mark_dirty();
+        }
+    }
+
+    fn lay_out(
         &mut self,
         dom: &Dom,
         root_doc: NodeId,
@@ -230,11 +224,7 @@ impl LayoutEngine {
             && self.last_quirks_mode == quirks_mode
             && !self.tree.last_budget_exceeded()
             && self.root_taffy.is_some()
-            && self
-                .dirty_style
-                .len()
-                .saturating_add(self.dirty_children.len())
-                <= 256
+            && self.changes.are_few(self.tree.len())
         {
             let _hp_inc = crate::perf_profile::scope(crate::perf_profile::OpKind::LayoutIncr);
             if self.apply_incremental_updates(dom, root_doc, &ctx, rule_index, quirks_mode) {
@@ -243,8 +233,7 @@ impl LayoutEngine {
                 }
                 self.dirty = false;
                 self.dirty_full = false;
-                self.dirty_style.clear();
-                self.dirty_children.clear();
+                self.changes.forget(self.tree.len());
                 self.incremental_passes = self.incremental_passes.saturating_add(1);
                 return;
             }
@@ -271,8 +260,8 @@ impl LayoutEngine {
 
         self.dirty = false;
         self.dirty_full = false;
-        self.dirty_style.clear();
-        self.dirty_children.clear();
+        self.changes.forget(self.tree.len());
+        self.dependencies = Arc::clone(rule_index.dependencies());
         self.last_rules_len = usize::MAX;
         self.last_rules_version = rules_version;
         self.last_root_doc = root_doc;
@@ -327,7 +316,6 @@ impl LayoutEngine {
             Some(taffy_id) == self.root_taffy,
             &self.fixed_taffy_nodes,
             &self.scroll_clip_axes,
-            LAYOUT_BUILD_LIMIT,
         )
     }
 
@@ -359,6 +347,12 @@ impl LayoutEngine {
             layout.size.width as f64,
             layout.size.height as f64,
         )
+    }
+
+    /// The margins around the box of a node, or `None` if it has no box.
+    pub fn computed_margins(&self, node_id: NodeId) -> Option<taffy::Rect<f32>> {
+        let box_id = self.dom_to_taffy.get(node_id.to_raw() as usize)?;
+        Some(self.tree.layout((*box_id)?)?.margin)
     }
 
     /// Read offsetWidth from an already-computed layout tree.

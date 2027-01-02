@@ -436,11 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn direct_taffy_pipeline_matches_reference_across_all_57_layout_props_and_keywords() {
+    fn direct_taffy_pipeline_matches_reference_across_all_layout_props_and_keywords() {
         // 1. Default unstyled element (verifies ContentBox default + flex_shrink=1.0).
         assert_direct_matches_reference("default", &[], &[]);
 
-        // 2. Every single one of the 57 LayoutProps individually & combined.
+        // 2. Every single LayoutProp individually & combined.
         let sample_vals: &[(&str, &str)] = &[
             ("display", "flex"),
             ("position", "fixed"),
@@ -499,6 +499,10 @@ mod tests {
             ("overflow", "hidden"),
             ("overflow-x", "auto"),
             ("overflow-y", "visible"),
+            ("float", "left"),
+            ("visibility", "hidden"),
+            ("white-space", "pre"),
+            ("text-transform", "uppercase"),
         ];
         assert_eq!(
             sample_vals.len(),
@@ -510,7 +514,7 @@ mod tests {
             assert_direct_matches_reference(prop, &r, &[]);
         }
         let all_combined = [make_rule("div", sample_vals)];
-        assert_direct_matches_reference("all_57_combined", &all_combined, &[]);
+        assert_direct_matches_reference("all_combined", &all_combined, &[]);
 
         // 3. Shorthands, longhands, `!important`, inline overrides, borders, and position.
         let complex_rules = [

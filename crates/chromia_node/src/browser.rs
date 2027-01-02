@@ -102,20 +102,11 @@ impl NativeBrowser {
         options: Option<NavigateOptions>,
     ) -> Result<NativePage> {
         self.session.ensure_open()?;
-        let opts = options.unwrap_or_default();
-        let max_iter = parse_max_iterations(opts.max_iterations)?;
-        let timeout = parse_timeout_ms(opts.timeout_ms, "navigation")?;
-        let wait = build_spa_wait(
-            opts.wait_for_selector,
-            opts.wait_for_function,
-            opts.wait_for_network_idle_ms,
-            opts.network_idle_max_inflight,
-        );
-
+        let options = options.unwrap_or_default().for_host()?;
         let handle = Arc::clone(&self.session.handle);
         if let Some(tid) = handle.info().active_tab_id {
             match handle
-                .tab_navigate_with_options(&tid, &url, max_iter, timeout, wait.clone())
+                .tab_navigate_with_options(&tid, &url, options.clone())
                 .await
             {
                 Ok(snap) => {
@@ -130,7 +121,7 @@ impl NativeBrowser {
             }
         }
         let snap = handle
-            .navigate_with_options(&url, max_iter, timeout, wait)
+            .navigate_with_options(&url, options)
             .await
             .map_err(host_err_to_napi)?;
         let tab_id = handle

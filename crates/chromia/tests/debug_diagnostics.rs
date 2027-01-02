@@ -277,6 +277,23 @@ async fn diagnostics_captures_console_errors_fetch_cookies_dom_viewport_and_layo
     assert_eq!(round_tripped.console_logs.len(), snap.console_logs.len());
 }
 
+/// Errors that the event loop meets do not stop it, but they are not lost.
+#[tokio::test]
+async fn diagnostics_has_the_errors_of_timers_and_callbacks() {
+    let html = "<title>t</title><script>
+        setTimeout(() => { throw new Error('from a timer') });
+        Promise.resolve().then(() => { throw new Error('from a callback') });
+        setTimeout(() => { throw new Error('from a late timer') }, 50);
+    </script>";
+    let mut page = Page::from_html(html, None).await.unwrap();
+    let wait = Duration::from_secs(5);
+    page.event_loop().run_until_idle(wait).await.unwrap();
+    let errors = page.diagnostics(0).script_errors.join("\n");
+    for source in ["a timer", "a callback", "a late timer"] {
+        assert!(errors.contains(&format!("from {source}")), "{errors}");
+    }
+}
+
 #[tokio::test]
 async fn diagnostics_enforces_console_and_layout_box_caps_and_resets_on_reuse() {
     let mut body = String::from(

@@ -27,17 +27,23 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 
 ## V8 Heap Limits & Startup Snapshots
 
-### Per-Isolate V8 Heap (`js_runtime/runtime.rs`)
+### Per-Isolate V8 Heap (`js_runtime/heap.rs`)
 
 | Environment Variable | Default | Effect |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096` (4 GiB) | Per-isolate V8 heap ceiling (`DEFAULT_HEAP_MAX_MB`). Lower on small containers to fail fast instead of OOM-killing; raise for multi-GB SPAs. |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024` (1 GiB) | Initial V8 virtual-address reservation (`DEFAULT_HEAP_INITIAL_MB`) to avoid early old-space compaction churn on fingerprint-heavy pages. Clamped to `CHROMIA_HEAP_MAX_MB`. |
+| `CHROMIA_HEAP_MAX_MB` | `2048` | Limit of the heap of a page (`DEFAULT_HEAP_MAX_MB`). A page that reaches it is stopped alone, and the other pages go on. |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | Size of a heap before its first full garbage collection (`DEFAULT_HEAP_INITIAL_MB`). |
+
+On macOS and on Linux x64 with glibc, V8 uses compressed pointers, and the heaps of a process share 4 GB. A new page takes its share before it has a heap, so many that are opened together do not all find the same room. See [configuration](../reference/configuration.md#v8-heap-limits), also for how to switch this off.
+
+### Idle Pages (`host/idle.rs`)
+
+When a page of the server or of the MCP host has waited for its next command for two seconds, it collects garbage and gives back the unused part of its stack. This takes a few milliseconds and is only done again after the page has grown. When the heaps of the process take more than 2 GB, pages do not wait for these two seconds.
 
 ### V8 158 Startup Snapshots (`js_runtime/snapshot.rs`)
 
 - **Enabled by default** (`should_use_snapshot() == true`), restoring pre-initialized runtime state instead of re-bootstrapping from scratch.
-- Cached on disk keyed by executable size + mtime + `(heap_initial, heap_max)` (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
+- Cached on disk keyed by executable size + mtime, Chromia and V8 versions, and op table (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
 
 ---
 
@@ -46,12 +52,12 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 `PagePool` reuses warm `Page` isolates across navigations on a thread (skipping isolate creation and bootstrap). Before handing out a pooled page, `PagePool::acquire` calls `page.reset_for_reuse()` followed by `page.reload_html(...)`.
 
 `webidl::reset_for_reuse` clears every per-document transient structure so steady-state heap remains flat instead of growing per navigation:
-- Event listeners, timers/rAF/rIC callback maps (bumping `TimerRegistry.generation`), and orphan worker pumps
+- Event listeners, all timers, animation frames and idle callbacks, and orphan worker pumps
 - `MutationObserver` / `ResizeObserver` / `IntersectionObserver` registries and `Performance` buffers
 - DOM wrapper cache, custom element registries, CSSOM computed-style cache, `Selection`, `History`
 - `MediaSourceUrlRegistry` + realm `PRIV_MS_BLOB_URLS` map, `FontFaceSet`, `Canvas`/`WebGL`/`WebGPU` transient state, and `humanize` mouse/hover buffers
 
-*Note*: `PagePool` is intended for benign content extraction; challenge-protected origins should use the cold `Page::navigate` path (or multi-tab `InstanceManager`). Because V8 requires `OwnedIsolate` instances created on the same thread to drop cleanly, `BrowserJsRuntime::drop` and `WorkerRuntimeGuard::drop` always call `webidl::dispose_isolate_weak_slots` before isolate disposal.
+*Note*: `PagePool` is intended for benign content extraction; challenge-protected origins should use the cold `Page::navigate` path (or multi-tab `InstanceManager`). Because V8 requires `OwnedIsolate` instances created on the same thread to drop cleanly, `BrowserJsRuntime::drop` and `Worker::drop` (`worker_thread.rs`) always call `webidl::dispose_isolate_weak_slots` before isolate disposal.
 
 ---
 

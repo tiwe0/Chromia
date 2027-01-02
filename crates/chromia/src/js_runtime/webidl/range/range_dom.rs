@@ -15,6 +15,7 @@ use super::dom_helpers::{
 use crate::js_runtime::webidl::builder::{
     get_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::dom::{markup::contextual_fragment, try_node_id};
 
 fn create_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -602,30 +603,15 @@ pub(super) fn range_create_contextual_fragment<'s>(
     let Some(html) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let Some(doc) = get_document(scope) else {
+    let Some(ep) = read_endpoints(scope, args.this()) else {
         return;
     };
-    let Some(div_tag) = v8_str(scope, "div") else {
+    let Some(start) = try_node_id(scope, ep.start_node.into()) else {
         return;
     };
-    let Ok(Some(div_val)) = call_method(scope, doc, "createElement", &[div_tag.into()]) else {
-        return;
-    };
-    let Ok(div) = v8::Local::<v8::Object>::try_from(div_val) else {
-        return;
-    };
-    if let (Some(k), Some(v)) = (v8_str(scope, "innerHTML"), v8_str(scope, &html)) {
-        let _ = div.set(scope, k.into(), v.into());
+    if let Some(fragment) = contextual_fragment(scope, start, &html) {
+        rv.set(fragment.into());
     }
-    let Ok(Some(frag)) = create_fragment(scope) else {
-        return;
-    };
-    if let Ok(kids) = node_children(scope, div) {
-        for k in kids {
-            let _ = call_method(scope, frag, "appendChild", &[k.into()]);
-        }
-    }
-    rv.set(frag.into());
 }
 
 pub(super) fn range_to_string<'s>(

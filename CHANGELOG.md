@@ -6,6 +6,68 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Performance
+- **Less work for each page**: every WebIDL interface is created only when a script first reads it, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB). Build without the Cargo feature `pointer-compression` for a process that needs more.
+- **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one, and so do the modules that they begin with. All sessions share it once three of them have brought the script.
+- **Many pages at once** no longer wait for each other. 20 tabs that open together are ready after 39 ms instead of 68, and 20 new sessions after 52 instead of 98.
+- **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
+- **Pages are ready sooner**: requests and imports that hang, polling timers, endless animations and sockets with a lot to say no longer hold up a navigation for 16 s, and for ten more with each module script. A page waits five seconds for a request and eight for everything, new or used again: an application that needs longer is complete with `wait_for_selector` or `wait_for_function`. Waits end when the condition is met instead of at the next poll.
+- **Messages**: an exchange with a worker takes 0.04 ms instead of 14, and a page hears 20,000 messages of a WebSocket in 0.15 s instead of 0.5.
+- **Navigations without the page**: who reads only parts of a page need not get all of it. `include_html` and `include_text` of a navigation, `includeHtml` and `includeText` in Node, leave its HTML and its text out of the answer, and the engine does not write them out.
+- **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680, and emptying a list of 100,000 items 12 ms instead of 760.
+- **Style sheets** are parsed in half the time: the 2.6 MB of a page of GitHub take 49 ms instead of 101. A declaration that a sheet repeats is read and kept once, and a page that gets one more sheet no longer parses the others again when they are too large for the cache. All pages share the selectors of a sheet.
+- **Pages with `:has()`** are laid out in parts like all others: a change restyles only the elements whose style may depend on it. A page with a rule such as `.a:has(+ .b)` was laid out anew after each change. To insert an element into a repository page of GitHub and to ask for a box takes 0.16 ms instead of 6.
+- **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
+- **Cheap extraction**: `extract` reads all texts that it is asked for in one walk. 500 cards with five fields each take 3.4 ms instead of 4.4.
+
+### Security
+- Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
+- The sanitizer of the preview let scripts and event handlers through that were hidden in end tags and comments.
+- `EventSource` connected past the proxy of its session, and with the headers and the TLS handshake of another browser.
+- A program that uses the library and has two pages on one thread sent the requests of the older one with the cookies and through the proxy of the newer one. Each page asks with its own client now. The servers and the SDKs were never concerned, as each of their tabs has a thread of its own.
+- An answer with a made-up `Content-Length` ended the whole process, and one with an endless line in the place of the size of a chunk filled its memory.
+- The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
+- One style sheet with endless nesting, or with a cascade layer whose name has very many parts, ended the whole process. CSS nests up to 100 levels now, and what is deeper is left out.
+- The cache of style sheets told a page from the time a sheet took whether another session had loaded it. All sessions share a sheet once three of them have brought it. The limit of 16 MB holds for the memory that sheets take, and no longer for the length of their text.
+- A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now, and ends with the script that asks.
+
+### Fixed
+- **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers and connections whose page is gone. A listener that is ended no longer silences its worker or socket for good, and synchronous requests end with their script. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
+- **Tabs of a session no longer wait for each other**: a module that a page had asked for could get the next turn for the cookies while the page stood still between two commands. Then all tabs of the session stopped answering for ever.
+- **Challenge look-alikes**: a plain "403 Forbidden" page kept a core busy until the timeout. It is returned after 0.24 s.
+- **Changes of a document as in Chrome**: markup is parsed for the element that it is written into, declared shadow trees and XML are supported, and every way to change a tree informs observers, custom elements and waiting scripts, in the order of the standard. What a script in the head writes with `document.write()` is shown in the body, and what an `async` or deferred script writes goes nowhere unless it opens the document first. `TreeWalker` and `NodeIterator` follow the standard, which sanitizers such as DOMPurify rely on.
+- **Documents that a client writes**, as `page.setContent()` of Playwright does, run their scripts and modules in the order of Chrome, each when the style sheets before it count. The client hears when the document is opened, parsed and loaded, and of shadow trees and templates in `DOM.describeNode`.
+- **Scripts that scripts add**: the `load` event of the page waits for them, for five seconds at most, also when they add further ones as RequireJS does. Modules with `async = false` are loaded side by side, and one that throws hears `load`, since it was loaded. What stands behind a script that never ends still runs. A `<link>` is loaded when it has become one of a style sheet, and an alternate one or one for print holds nothing up.
+- **Requests of scripts**: `fetch()`, `XMLHttpRequest` and images get binary answers as the server has sent them. Until now every byte that is no text was lost. `abort()`, a `timeout` and the end of the page end a request, which otherwise went on until the server had answered. The end of the page also ends the loading of its modules, for which the next page of a pool used to wait. A failed `fetch()` has the message that applications compare, `Failed to fetch`, and one that the `Content-Security-Policy` refuses fails instead of giving an empty answer. Images are held to `img-src`, and have the size of their file in every format.
+- **Event streams** give their events while they go on, begin again where they were when the connection is lost, and take nothing for a stream that is none, as in Chrome. Until now a page heard of all events at once when the stream had ended.
+- **Inline modules that scripts add** run under a `Content-Security-Policy` where a nonce, a hash, `'strict-dynamic'` or `'unsafe-inline'` allows them. Until now only a policy that names `data:` did.
+- **State that scripts attach to elements** (properties, `on…` handlers, fields of custom elements) survives a garbage collection.
+- **Addresses as in Chrome**: `<base href>`, `popstate` and `hashchange`, `history.back()`, `location.hash`, `document.baseURI`.
+- **Timers as in Chrome**: each callback is a task with its own microtasks, nested timers wait at least 4 ms, and all animation frames of a window come together.
+- **Modules**: `blob:` and JSON modules, imports in workers, Chrome's error messages, an import map for each page.
+- **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. What `navigate` waits for may be on the page to which the first one leads, also if that takes longer than a moment. Pages with a large head and a short body were returned without what their scripts had done.
+- **The page stays** when it leads to a download or to an answer without content. It sees the cookies that came with it, and can still lead elsewhere. It also stays when nobody answers.
+- **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer, and one whose page goes away the code 1001. While a page stands still, 16 MB of messages from each socket and worker wait for it at most.
+- **Messages** of workers, sockets, event streams, ports and channels are trusted events, and a worker gets its first one when the microtasks of its script have run.
+- **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place, and what a class above an element means in selectors such as `nav:not(.open) .menu`, `[class*="wide"] p` or `:lang(de) p`.
+- **Selectors as in Chrome**: rules with `:before` and `:after` were dropped together with all others of their list, such as `*, *:before, *:after { box-sizing: border-box }`. `:has(> x)`, `:lang()`, `:dir()`, `&`, lists with unknown parts in `:is()` and namespaces were wrong, and selectors such as `p]` were valid. All 558 selectors compared give the answers of Chrome 159, in queries and in style sheets.
+- **Style sheets with mistakes** lose only what is wrong, as in Chrome. One `*zoom: 1`, a stray `;` or a surplus `}` took all following rules with it.
+- **Borders and long lengths**: a `border` with a part that is none, such as `1px solid 3`, is left out instead of taking away the one before it. `1e999px` is a very long length and no mistake.
+- **Computed values**: `margin: 0` gives `0px`, a transparent color `rgba(0, 0, 0, 0)`, and `margin: 0 auto` the pixels that the layout uses.
+- **Extraction** reads elements, attributes and texts from the document itself. Until now it called functions such as `querySelector()` that a page can replace, so scripts could notice it and answer in its place.
+- **Text as a person sees it**: `innerText`, the text of pages, of extracted fields and of located elements leave out what style sheets hide, show the content of shadow trees in its place, and have the lines of Chrome. `offsetParent` follows the standard. In a `style` attribute, `!important` wins over a later declaration.
+
+### Changed
+- `Page::url()` returns a `String`, and the address that scripts have set.
+- `HttpClient::cookies()` and `SharedSession` hold a `std::sync::Mutex`, and `set_cookie_str_sync` and `set_shared_cookie_sync` always succeed, so they return nothing.
+- `navigate_with_options` and `tab_navigate_with_options` of the hosts take `NavigateOptions` in the place of four values.
+- `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
+- `css_parser`: a `QualifiedRule` holds the tokens of its selectors as `prelude`, and a `Declaration` its `text`.
+- `css_selectors`: clones of a `Selector` share its parts, so `Selector::new` takes an `Arc`. `SimpleSelector::Attribute` holds a box, and `PseudoClass` has no `from_ident`. `nth` is private.
+- Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}`, `WebIdlStore::capture_deno_core_fn` and the ops of the old timers, of `fetch()`, `XMLHttpRequest` and cookies.
+- `fetch_ext::FetchState` is shared by the runtime of a page and the loader of its modules: `client()` and `set_client()` replace its field, and `with_profile` and `init_fetch_client` are gone, as is the public `module_loader::BrowserModuleLoader`.
+- `script_runner::DecodedDataUri` holds the bytes of its `body`.
+
 ## [0.3.4] - 2027-01-01
 
 > Deep engine fast-boot, incremental CSS/DOM/layout, and streaming network overhaul delivering `3.27×` faster local navigation, `3.02×` faster 20-tab concurrency (`238.9 pages/sec`, `5.17×` faster than Chrome 159), `6.65×` faster heavy SPA scroll loops than Chrome 159, `3.17×` lower Wikipedia CPU, and a permanent zero-dependency benchmark regression harness.

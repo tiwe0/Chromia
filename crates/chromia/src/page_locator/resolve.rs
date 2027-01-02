@@ -8,9 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use deno_core::v8;
 
-use crate::dom::Dom;
-use crate::dom::node::{NodeData, NodeId};
-use crate::dom_text::{MAX_DOM_WALK_STEPS, has_hidden_or_display_none, is_skipped_tag};
+use crate::dom::node::NodeId;
 use crate::js_runtime::webidl::builder::{to_rust_string, v8_str};
 use crate::js_runtime::webidl::dom::arena_ops::with_dom;
 use crate::js_runtime::webidl::dom::wrapper::try_node_id;
@@ -147,7 +145,8 @@ pub(crate) fn resolve_locator_all<'s>(
             next.retain(|&el| is_element_visible(scope, el));
         }
         if let Some(ref needle) = step.has_text {
-            next.retain(|&el| element_matches_text(scope, el, needle));
+            let mut texts = visible_texts(scope, &next).into_iter();
+            next.retain(|_| texts.next().is_some_and(|text| text.contains(needle)));
         }
         if let Some(nth) = step.nth {
             let len = next.len();
@@ -397,130 +396,29 @@ pub(crate) fn scroll_element_into_view(
     }
 }
 
-fn extract_subtree_visible_text(dom: &Dom, root: NodeId) -> String {
-    let mut out = String::new();
-    let mut stack: Vec<NodeId> = vec![root];
-    let mut visited: HashSet<NodeId> = HashSet::with_capacity(32);
-    let mut steps = 0usize;
-
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        steps += 1;
-        if steps > MAX_DOM_WALK_STEPS {
-            break;
-        }
-        let Some(node) = dom.get(id) else { continue };
-        match &node.data {
-            NodeData::Text(t) => {
-                let mut prev_ws = out.is_empty() || out.ends_with(' ');
-                for ch in t.chars() {
-                    if ch.is_whitespace() {
-                        if !prev_ws {
-                            out.push(' ');
-                            prev_ws = true;
-                        }
-                    } else {
-                        out.push(ch);
-                        prev_ws = false;
-                    }
-                }
-            }
-            NodeData::Element(el) => {
-                if id != root && (is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el))
-                {
-                    continue;
-                }
-                if id == root && is_skipped_tag(&el.name.local) {
-                    continue;
-                }
-                if el.name.local.eq_ignore_ascii_case("br") {
-                    if !out.is_empty() && !out.ends_with(' ') {
-                        out.push(' ');
-                    }
-                    continue;
-                }
-                if id != root
-                    && matches!(
-                        el.name.local.to_ascii_lowercase().as_str(),
-                        "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-                    )
-                    && !out.is_empty()
-                    && !out.ends_with(' ')
-                {
-                    out.push(' ');
-                }
-                if el.name.local.eq_ignore_ascii_case("details")
-                    && !el
-                        .attrs
-                        .iter()
-                        .any(|a| a.name.local.eq_ignore_ascii_case("open"))
-                {
-                    let mut child = node.first_child;
-                    while let Some(c) = child {
-                        if let Some(cn) = dom.get(c) {
-                            if cn
-                                .as_element()
-                                .is_some_and(|e| e.name.local.eq_ignore_ascii_case("summary"))
-                            {
-                                stack.push(c);
-                                break;
-                            }
-                            child = cn.next_sibling;
-                        } else {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                let mut kids = Vec::new();
-                let mut child = node.first_child;
-                while let Some(c) = child {
-                    kids.push(c);
-                    child = dom.get(c).and_then(|n| n.next_sibling);
-                }
-                for c in kids.into_iter().rev() {
-                    stack.push(c);
-                }
-            }
-            NodeData::Document | NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
-                let mut kids = Vec::new();
-                let mut child = node.first_child;
-                while let Some(c) = child {
-                    kids.push(c);
-                    child = dom.get(c).and_then(|n| n.next_sibling);
-                }
-                for c in kids.into_iter().rev() {
-                    stack.push(c);
-                }
-            }
-            _ => {}
-        }
-    }
-    out.trim().to_string()
-}
-
+/// Text of `el` as a person reads it, on one line.
 pub(crate) fn extract_element_visible_text(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
 ) -> String {
-    if let Some(nid) = try_node_id(scope, el.into())
-        && let Some(text) = with_dom(scope, |dom| {
-            extract_subtree_visible_text(dom, NodeId::from_raw(nid))
-        })
-    {
-        return text;
-    }
-    safe_get_prop(scope, el, "textContent")
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+    visible_texts(scope, &[el]).pop().unwrap_or_default()
 }
 
-fn element_matches_text(scope: &mut v8::PinScope, el: v8::Local<v8::Object>, needle: &str) -> bool {
-    extract_element_visible_text(scope, el).contains(needle)
+/// The same for each of `elements`.
+fn visible_texts(scope: &mut v8::PinScope, elements: &[v8::Local<v8::Object>]) -> Vec<String> {
+    let nodes = elements.iter().map(|el| try_node_id(scope, (*el).into()));
+    let nodes: Vec<Option<u32>> = nodes.collect();
+    let known: Vec<u32> = nodes.iter().copied().flatten().collect();
+    let mut texts = crate::view::element_texts(scope, &known).into_iter();
+    let text_of = |(el, node): (&v8::Local<v8::Object>, &Option<u32>)| {
+        let text = node.and_then(|_| texts.next().flatten()).or_else(|| {
+            let text = safe_get_prop(scope, *el, "textContent")?;
+            to_rust_string(scope, text)
+        });
+        let text = text.unwrap_or_default();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    elements.iter().zip(&nodes).map(text_of).collect()
 }
 
 pub(crate) fn read_element_attribute(
@@ -548,7 +446,7 @@ fn collect_element_attributes(
             let mut out = BTreeMap::new();
             if let Some(elem) = dom.get(NodeId::from_raw(nid)).and_then(|n| n.as_element()) {
                 for attr in &elem.attrs {
-                    out.insert(attr.name.local.clone(), attr.value.clone());
+                    out.insert(attr.name.qualified().into_owned(), attr.value.clone());
                 }
             }
             out

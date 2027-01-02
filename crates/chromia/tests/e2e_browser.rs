@@ -1381,7 +1381,8 @@ async fn e2e_stylesheet_collector_finds_link_tags() {
         <style>.test { color: green; }</style>
     </head><body></body></html>"#,
     );
-    let entries = chromia::stylesheet_collector::find_stylesheets(&dom);
+    let entries =
+        chromia::stylesheet_collector::find_stylesheets(&dom, "https://a.example/deep/link");
     assert_eq!(
         entries.len(),
         2,
@@ -1389,7 +1390,7 @@ async fn e2e_stylesheet_collector_finds_link_tags() {
         entries.len()
     );
     assert!(
-        matches!(&entries[0], chromia::stylesheet_collector::StylesheetEntry::External(h) if h == "/style.css")
+        matches!(&entries[0], chromia::stylesheet_collector::StylesheetEntry::External(h) if h == "https://a.example/style.css")
     );
     assert!(
         matches!(&entries[1], chromia::stylesheet_collector::StylesheetEntry::Inline(c) if c.contains("color: green"))

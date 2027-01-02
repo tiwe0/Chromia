@@ -8,6 +8,7 @@
 //! - Strips pre-existing `<base ...>` tags so scraped markup cannot override relative URL
 //!   resolution or inject `javascript:` bases.
 //! - Strips inline `on*` event handler attributes and `srcdoc` attributes from every tag.
+//! - Writes the text of `<style>`, `<title>`, `<xmp>` and the like so that it has no tags.
 //! - Strips `javascript:`, `vbscript:`, and `data:text/html` URLs (including HTML-entity
 //!   and control-character obfuscated variants) from URL-bearing attributes.
 //! - Injects `<base href="<escaped_url>">` into `<head>` (or prepends one when absent)
@@ -49,9 +50,8 @@ pub fn extract_html_title(html: &str) -> Option<String> {
     let bytes = html.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'<'
-            && let Some(tag_end) = find_tag_end(bytes, i)
-        {
+        if begins_tag(bytes, i) {
+            let tag_end = find_tag_end(bytes, i)?;
             let inner = &html[i + 1..tag_end];
             let trimmed = inner.trim_start();
             if let Some((name, _rest)) = split_tag_name(trimmed)
@@ -105,23 +105,29 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
             continue;
         }
 
-        // Preserve DOCTYPE and CDATA/processing instructions (`<!...>` / `<?...>`).
-        if bytes.get(i + 1).is_some_and(|&b| b == b'!' || b == b'?') {
-            let end = bytes[i + 1..]
-                .iter()
-                .position(|&b| b == b'>')
-                .map(|rel| i + 1 + rel + 1)
-                .unwrap_or(bytes.len());
-            out.push_str(&html[i..end]);
+        if !begins_tag(bytes, i) {
+            if !matches!(bytes.get(i + 1), Some(b'!' | b'?' | b'/')) {
+                // Bare `<` followed by non-tag character (e.g. `< 5`).
+                out.push_str("&lt;");
+                i += 1;
+                continue;
+            }
+            // A DOCTYPE, or what browsers take for a comment up to the next `>`, such as `</ x>`.
+            // Inside of `<svg>` a CDATA section would go on after that, so nothing of it is kept.
+            let end = bytes[i..].iter().position(|&b| b == b'>');
+            let end = end.map_or(bytes.len(), |rel| i + rel + 1);
+            let is_doctype = bytes[i + 2..end]
+                .get(..7)
+                .is_some_and(|word| word.eq_ignore_ascii_case(b"doctype"));
+            if is_doctype {
+                out.push_str(&html[i..end]);
+            }
             i = end;
             continue;
         }
 
         let Some(tag_end) = find_tag_end(bytes, i) else {
-            // Unclosed `<` at EOF — escape as literal text rather than leaving broken markup.
-            out.push_str("&lt;");
-            i += 1;
-            continue;
+            break; // Browsers drop a tag that does not end, and all that follows.
         };
 
         let raw_inside = &html[i + 1..tag_end];
@@ -141,7 +147,7 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
         }
 
         let Some((tag_name, attr_slice)) = split_tag_name(trimmed) else {
-            // Bare `<` followed by non-tag character (e.g. `< 5`).
+            // An element with a strange name, such as `<a"b>`.
             out.push_str("&lt;");
             i += 1;
             continue;
@@ -167,6 +173,10 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
             continue;
         }
 
+        // `<xmp>` and `<plaintext>` are the old names of a `<pre>` that holds no markup.
+        let is_old_pre =
+            tag_name.eq_ignore_ascii_case("xmp") || tag_name.eq_ignore_ascii_case("plaintext");
+        let shown_name = if is_old_pre { "pre" } else { tag_name };
         let attrs = parse_attributes(attr_slice);
 
         // 3. Strip `<meta http-equiv="refresh" ...>` (case-insensitive, quoted or unquoted).
@@ -177,7 +187,7 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
 
         // 4. Rebuild opening tag after stripping dangerous event-handler / URL / srcdoc attrs.
         out.push('<');
-        out.push_str(tag_name);
+        out.push_str(shown_name);
         for attr in &attrs {
             if should_strip_attribute(attr) {
                 continue;
@@ -200,19 +210,16 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
             base_injected = true;
         }
 
-        // 6. Copy RAWTEXT/RCDATA bodies (`<style>`, `<textarea>`, `<title>`) verbatim up to
-        //    their matching closing tag so literal `<script>` text inside CSS or form values
-        //    cannot trigger script stripping and truncate the rest of the document.
-        //    (`<noscript>` is intentionally NOT rawtext here: when scripts are disabled in
+        // 6. Elements that hold text, up to their closing tag. A literal `<script>` in CSS or
+        //    in a form value must not truncate the rest of the document.
+        //    (`<noscript>` is intentionally NOT one of them here: when scripts are disabled in
         //    the sandboxed preview, browsers parse `<noscript>` children as live HTML.)
-        if !self_closing && is_rawtext_or_rcdata_tag(tag_name) {
-            if let Some((_, close_end)) = find_closing_tag(html, tag_end + 1, tag_name) {
-                out.push_str(&html[tag_end + 1..close_end]);
-                i = close_end;
-            } else {
-                out.push_str(&html[tag_end + 1..]);
-                i = bytes.len();
-            }
+        if let Some(without_tags) = text_writer(tag_name) {
+            let (text_end, close_end) =
+                find_closing_tag(html, tag_end + 1, tag_name).unwrap_or((bytes.len(), bytes.len()));
+            let text = without_tags(&html[tag_end + 1..text_end]);
+            out.push_str(&format!("{text}</{shown_name}>"));
+            i = close_end;
             continue;
         }
 
@@ -230,12 +237,34 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
     out
 }
 
-/// Returns true for HTML5 RAWTEXT/RCDATA elements whose inner body is literal character data
-/// (not nested markup) until the matching `</tag>` end tag.
-fn is_rawtext_or_rcdata_tag(tag_name: &str) -> bool {
-    tag_name.eq_ignore_ascii_case("style")
-        || tag_name.eq_ignore_ascii_case("textarea")
-        || tag_name.eq_ignore_ascii_case("title")
+/// How to write the content of an element that holds text instead of markup, or `None` for all
+/// other elements. Inside of `<svg>` and `<math>` browsers read the same content as markup, so
+/// that nothing in the result may look like a tag.
+fn text_writer(tag_name: &str) -> Option<fn(&str) -> String> {
+    Some(match tag_name.to_ascii_lowercase().as_str() {
+        "title" | "textarea" => |raw| raw.replace('<', "&lt;"),
+        "xmp" | "plaintext" => escape_html_attr,
+        "iframe" | "noembed" | "noframes" => |_| String::new(), // never shown
+        "style" => css_without_tags,
+        _ => return None,
+    })
+}
+
+/// Write each `<` that could begin a tag as a CSS escape, which means the same in strings and
+/// in URLs.
+fn css_without_tags(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(at) = rest.find('<') {
+        let (before, after) = (&rest[..at], &rest[at + 1..]);
+        let is_tag =
+            after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        out.push_str(before);
+        out.push_str(if is_tag { "\\3C " } else { "<" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Finds the byte index immediately past the end of an HTML5 comment starting with `<!--`
@@ -274,10 +303,19 @@ enum TagScanState {
     UnquotedAttrValue,
 }
 
-/// Finds the index of the closing `>` for an HTML tag starting at `start` (`bytes[start] == b'<'`),
+/// Whether a start tag or an end tag begins at `start`: only before a letter per HTML5 §13.2.5.6–7.
+fn begins_tag(bytes: &[u8], start: usize) -> bool {
+    let name = match bytes.get(start..start + 2) {
+        Some(b"</") => start + 2,
+        _ => start + 1,
+    };
+    bytes[start] == b'<' && bytes.get(name).is_some_and(u8::is_ascii_alphabetic)
+}
+
+/// Finds the index of the closing `>` for the tag that [begins](begins_tag) at `start`,
 /// entering quoted mode ONLY immediately after `=` (plus optional whitespace) per HTML5 §13.2.5.35.
 fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start + 1;
+    let mut i = start + 2; // The `/` of an end tag is no part of its name.
     let mut state = TagScanState::TagName;
 
     while i < bytes.len() {
@@ -424,6 +462,9 @@ fn parse_attributes(slice: &str) -> Vec<ParsedAttr<'_>> {
         }
 
         let attr_start = i;
+        if bytes[i] == b'=' {
+            i += 1; // It is a part of the name there.
+        }
         while i < bytes.len()
             && !bytes[i].is_ascii_whitespace()
             && !matches!(bytes[i], b'=' | b'/' | b'>')
@@ -631,143 +672,5 @@ fn decode_named_entity(entity: &str) -> Option<char> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_mixed_case_self_closing_and_unclosed_scripts() {
-        let html = r#"<html><head><title>Test</title><ScRiPt type="module">alert(1)</sCrIpT><script src="x.js"/></head><body><p>Hello</p><script>unclosed_payload()"#;
-        let out = sanitize_preview_html(html, Some("https://example.com/page"));
-        assert!(!out.to_ascii_lowercase().contains("<script"));
-        assert!(!out.contains("alert(1)"));
-        assert!(!out.contains("unclosed_payload"));
-        assert!(out.contains("<p>Hello</p>"));
-        assert!(out.contains(r#"<head><base href="https://example.com/page">"#));
-    }
-
-    #[test]
-    fn strips_meta_refresh_quoted_and_unquoted() {
-        let html = r#"<head><meta charset="utf-8"><META HTTP-EQUIV=Refresh CONTENT="0;url=https://evil.test"><meta http-equiv='refresh' content="1"></head><body>ok</body>"#;
-        let out = sanitize_preview_html(html, Some("https://example.com/"));
-        assert!(out.contains(r#"<meta charset="utf-8">"#));
-        assert!(!out.to_ascii_lowercase().contains("refresh"));
-        assert!(out.contains("<body>ok</body>"));
-    }
-
-    #[test]
-    fn strips_event_handlers_srcdoc_and_dangerous_urls() {
-        let html = r#"<body onload=alert(1)><a href="javascript:alert(1)" onClick="steal()">bad</a><a href="java&#x09;script:alert(2)">entity</a><a href="&#106;avascript:alert(3)">dec</a><form action="vbscript:msgbox(1)"><button formaction="data:text/html,<script>1</script>">go</button></form><iframe srcdoc="<script>x</script>" src="https://safe.example/embed"></iframe><a href="https://safe.example/ok">safe</a></body>"#;
-        let out = sanitize_preview_html(html, Some("https://example.com/"));
-        let lower = out.to_ascii_lowercase();
-        assert!(!lower.contains("onload"));
-        assert!(!lower.contains("onclick"));
-        assert!(!lower.contains("javascript:"));
-        assert!(!lower.contains("vbscript:"));
-        assert!(!lower.contains("data:text/html"));
-        assert!(!lower.contains("srcdoc"));
-        assert!(out.contains(r#"href="https://safe.example/ok""#));
-        assert!(out.contains(r#"src="https://safe.example/embed""#));
-    }
-
-    #[test]
-    fn escapes_base_href_and_ignores_header_tag_and_existing_base() {
-        let html = r#"<html><header>Top</header><head><base href="javascript:alert(1)"><title>Hi</title></head><body>Main</body></html>"#;
-        let tricky_url = r#"https://example.com/a"><script>alert(1)</script>"#;
-        let out = sanitize_preview_html(html, Some(tricky_url));
-        assert!(!out.contains("javascript:alert(1)"));
-        assert!(!out.contains("<script>"));
-        // Must NOT inject <base> into <header>
-        assert!(out.contains("<header>Top</header>"));
-        assert!(out.contains(r#"<head><base href="https://example.com/a"#));
-        // Double quotes and angle brackets must be escaped inside attribute value
-        assert!(!out.contains(r#"href="https://example.com/a">"#));
-    }
-
-    #[test]
-    fn prepends_base_when_no_head_and_skips_invalid_base() {
-        let out = sanitize_preview_html("<div>fragment</div>", Some("https://example.com/dir/"));
-        assert_eq!(
-            out,
-            r#"<base href="https://example.com/dir/"><div>fragment</div>"#
-        );
-
-        let no_base = sanitize_preview_html("<div>ok</div>", Some("javascript:alert(1)"));
-        assert_eq!(no_base, "<div>ok</div>");
-    }
-
-    #[test]
-    fn extract_html_title_decodes_entities() {
-        assert_eq!(
-            extract_html_title("<html><head><TITLE>A &amp; B</TITLE></head></html>").as_deref(),
-            Some("A & B")
-        );
-    }
-
-    #[test]
-    fn handles_abrupt_and_bang_html5_comment_terminators() {
-        let html = concat!(
-            "<!--><script>alert(1)</script><!-- -->",
-            "<!---><script>alert(2)</script><!-- -->",
-            "<!-- x --!><img src=\"/ok.png\" onerror=\"alert(3)\"><!-- -->",
-            "<p>safe</p>",
-        );
-        let out = sanitize_preview_html(html, None);
-        let lower = out.to_ascii_lowercase();
-        assert!(!lower.contains("<script"));
-        assert!(!lower.contains("alert("));
-        assert!(!lower.contains("onerror"));
-        assert!(out.contains(r#"<img src="/ok.png">"#));
-        assert!(out.contains("<p>safe</p>"));
-    }
-
-    #[test]
-    fn strips_semicolonless_and_zero_padded_numeric_entity_urls() {
-        let html = concat!(
-            r#"<a href="&#106avascript:alert(1)">no-semi-dec</a>"#,
-            r#"<a href="&#x6a&#x61vascript:alert(2)">no-semi-hex</a>"#,
-            r#"<a href="&#000000000000106;avascript:alert(3)">padded-dec</a>"#,
-            r#"<a href="&#x0000000000006A;avascript:alert(4)">padded-hex</a>"#,
-            r#"<a href="https://safe.example/ok">safe</a>"#,
-        );
-        let out = sanitize_preview_html(html, None);
-        let lower = out.to_ascii_lowercase();
-        assert!(!lower.contains("alert("));
-        assert!(!lower.contains("vascript"));
-        assert!(out.contains(r#"href="https://safe.example/ok""#));
-    }
-
-    #[test]
-    fn preserves_rawtext_style_textarea_title_without_truncating_page() {
-        let html = concat!(
-            r#"<html><head><title>a &lt;script&gt; b</title>"#,
-            r#"<style>body::before{content:"<script>"}</style></head>"#,
-            r#"<body><textarea><script>foo</textarea>"#,
-            r#"<noscript><img src="/x.png" onerror="alert(1)"></noscript>"#,
-            r#"<p>Body intact</p></body></html>"#,
-        );
-        let out = sanitize_preview_html(html, Some("https://example.com/"));
-        assert!(out.contains(r#"<style>body::before{content:"<script>"}</style>"#));
-        assert!(out.contains("<textarea><script>foo</textarea>"));
-        assert!(out.contains("<p>Body intact</p>"));
-        // `<noscript>` MUST still be sanitized when scripts are disabled!
-        assert!(!out.to_ascii_lowercase().contains("onerror"));
-        assert!(out.contains(r#"<noscript><img src="/x.png"></noscript>"#));
-    }
-
-    #[test]
-    fn unquoted_attribute_quote_does_not_swallow_following_script() {
-        let html = r#"<p title=a"b><script>alert(1)</script><span title="c>d">ok</span>"#;
-        let out = sanitize_preview_html(html, None);
-        assert!(!out.to_ascii_lowercase().contains("<script"));
-        assert!(!out.contains("alert(1)"));
-        assert!(out.contains(r#"<span title="c>d">ok</span>"#));
-    }
-
-    #[test]
-    fn valid_base_href_strips_embedded_userinfo() {
-        assert_eq!(
-            valid_base_href("https://alice:SuperSecret@example.com:8443/app/page?x=1").as_deref(),
-            Some("https://example.com:8443/app/page?x=1")
-        );
-    }
-}
+#[path = "sanitize_tests.rs"]
+mod tests;

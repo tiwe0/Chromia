@@ -7,7 +7,7 @@ use crate::cdp::protocol::{
 };
 use crate::cdp::state::{CdpConnMode, CdpConnState, SessionState};
 use chromia::cdp::{CdpTabCmd, ViewportOverride};
-use chromia::host::{CreateTabRequest, TabHandle};
+use chromia::host::{Contents, CreateTabRequest, NavigateOptions, TabHandle};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -91,19 +91,17 @@ async fn handle_create_target(conn: &Arc<CdpConnState>, params: Value) -> CdpRes
         if effective_url.eq_ignore_ascii_case("about:blank") {
             let _ = tab.load_blank("about:blank").await;
         } else if effective_url.starts_with("http://") || effective_url.starts_with("https://") {
-            let timeout = crate::routes::instances::resolve_nav_timeout(
-                None,
-                conn.app.config.default_nav_timeout_ms,
-            )
-            .map_err(CdpErrorObj::from)?;
-            let _ = tab
-                .navigate_with_options(
-                    effective_url,
-                    crate::routes::DEFAULT_MAX_ITERATIONS,
-                    timeout,
+            let options = NavigateOptions {
+                max_iterations: crate::routes::DEFAULT_MAX_ITERATIONS,
+                timeout: crate::routes::instances::resolve_nav_timeout(
                     None,
+                    conn.app.config.default_nav_timeout_ms,
                 )
-                .await;
+                .map_err(CdpErrorObj::from)?,
+                contents: Contents::NONE,
+                ..Default::default()
+            };
+            let _ = tab.navigate_with_options(effective_url, options).await;
         }
         (claimed_id, tab)
     } else {

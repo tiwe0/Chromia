@@ -14,7 +14,7 @@ pub(crate) use crate::cdp::runtime_page::{
 use crate::cdp::runtime_props::{get_properties_in_scope, resolve_call_argument};
 use crate::cdp::runtime_state::{
     build_exception_details, delete_pending_promise, get_pending_promise, lookup_handle,
-    make_context_desc, origin_from_url, release_handle, release_handle_group,
+    make_context_desc, origin_from_url, release_handle, release_handle_group, reset_for_reuse,
     serialize_remote_object, stash_pending_promise, with_cdp_state, with_cdp_state_mut,
 };
 use crate::cdp::runtime_worlds::{
@@ -27,6 +27,7 @@ use crate::cdp::types::{
 };
 use crate::host::HostError;
 use crate::js_runtime::webidl::builder::v8_str;
+use crate::js_runtime::webidl::dom::spa_loader::progress;
 use crate::page::Page;
 use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_persistence::V8DeadlineWatcher;
@@ -45,6 +46,28 @@ impl StartEvalOutcome {
     fn settled(res: Result<EvaluateResult, HostError>) -> Self {
         Self::Settled(Box::new(res))
     }
+
+    /// This, or the error if it was the end of `page`.
+    fn unless_crashed(self, page: &mut Page) -> Self {
+        match crash_of(page) {
+            Some(error) => Self::settled(Err(error)),
+            None => self,
+        }
+    }
+}
+
+/// The error for clients whose page is of no use any more, as its scripts were
+/// stopped for good.
+pub(crate) fn crash_of(page: &mut Page) -> Option<HostError> {
+    let reason = page.memory_error()?;
+    Some(HostError::Engine(format!("Target crashed: {reason}")))
+}
+
+/// Whether the page shows a document that is not loaded yet.
+pub(crate) fn is_loading(page: &mut Page) -> bool {
+    page.event_loop
+        .runtime_mut()
+        .with_scope(|scope| progress::is_loading(scope))
 }
 
 type V8EvalErr<'s> = (
@@ -79,6 +102,12 @@ pub(crate) fn set_page_event_sink(
     });
 }
 
+/// Another document comes into the page: forget the objects of this one that
+/// clients know, its isolated worlds and the promises that they wait for.
+pub(crate) fn forget_document(page: &mut Page) {
+    page.event_loop.runtime_mut().with_scope(reset_for_reuse);
+}
+
 /// Initialize this page's default execution context ID (allocated monotonically
 /// across navigations by `tab_worker_cdp`).
 pub(crate) fn init_page_default_context(page: &mut Page, default_context_id: i64) {
@@ -102,7 +131,7 @@ pub(crate) fn next_context_id_on_page(page: &mut Page) -> i64 {
 
 /// List all live execution contexts (default main world + all isolated worlds).
 pub(crate) fn list_execution_contexts(page: &mut Page) -> Vec<ExecutionContextDesc> {
-    let origin = origin_from_url(page.url());
+    let origin = origin_from_url(&page.url());
     page.event_loop.runtime_mut().with_scope(|scope| {
         with_cdp_state(scope, |st| {
             let mut out = Vec::with_capacity(1 + st.isolated_worlds.len());
@@ -128,7 +157,7 @@ pub(crate) fn create_isolated_world(
     world_name: Option<&str>,
     explicit_id: Option<i64>,
 ) -> Result<(i64, ExecutionContextDesc, bool), HostError> {
-    let url = page.url().to_string();
+    let url = page.url();
     page.event_loop
         .runtime_mut()
         .with_scope(|scope| ensure_isolated_world_in_scope(scope, &url, world_name, explicit_id))
@@ -347,7 +376,6 @@ fn resolve_timeout(await_promise: bool, timeout_ms: Option<u64>) -> Duration {
 /// Start `Runtime.evaluate` synchronously. Returns [`StartEvalOutcome::Pending`]
 /// if `await_promise` is true and the returned Promise has not yet settled.
 pub(crate) fn start_evaluate(page: &mut Page, params: &EvaluateParams) -> StartEvalOutcome {
-    crate::js_runtime::module_loader::set_document_url(page.url());
     page.event_loop.runtime_mut().drain_cross_tab_events();
 
     let timeout = resolve_timeout(params.await_promise, params.timeout_ms);
@@ -427,7 +455,7 @@ pub(crate) fn start_evaluate(page: &mut Page, params: &EvaluateParams) -> StartE
 
     let _ = watcher.stop_and_was_fired();
     page.event_loop.runtime_mut().cancel_terminate_execution();
-    outcome
+    outcome.unless_crashed(page)
 }
 
 /// Start `Runtime.callFunctionOn` synchronously.
@@ -435,7 +463,6 @@ pub(crate) fn start_call_function_on(
     page: &mut Page,
     params: &CallFunctionOnParams,
 ) -> StartEvalOutcome {
-    crate::js_runtime::module_loader::set_document_url(page.url());
     page.event_loop.runtime_mut().drain_cross_tab_events();
 
     let timeout = resolve_timeout(params.await_promise, params.timeout_ms);
@@ -569,7 +596,7 @@ pub(crate) fn start_call_function_on(
 
     let _ = watcher.stop_and_was_fired();
     page.event_loop.runtime_mut().cancel_terminate_execution();
-    outcome
+    outcome.unless_crashed(page)
 }
 
 /// Poll one stashed pending Promise handle. Returns `Some(res)` and deletes the
@@ -578,6 +605,9 @@ pub(crate) fn poll_pending_eval(
     page: &mut Page,
     handle: &PendingEvalHandle,
 ) -> Option<Result<EvaluateResult, HostError>> {
+    if let Some(error) = crash_of(page) {
+        return Some(Err(error));
+    }
     page.event_loop.runtime_mut().with_scope(|scope| {
         let Some(promise) = get_pending_promise(scope, handle.eval_id) else {
             return Some(Err(HostError::Engine("pending CDP promise missing".into())));
@@ -650,7 +680,6 @@ async fn await_pending_locally(
             ));
         }
         let step = Duration::from_millis(25).min(rem);
-        crate::js_runtime::module_loader::set_document_url(page.url());
         let _ = page.event_loop.run_until_idle(step).await;
         page.event_loop.runtime_mut().drain_cross_tab_events();
         if let Some(res) = poll_pending_eval(page, &handle) {

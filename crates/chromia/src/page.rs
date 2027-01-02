@@ -50,7 +50,9 @@ mod is_secure_url_tests {
     }
 }
 
+use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_persistence::V8DeadlineWatcher;
+use crate::page_spa::compute_spa_wait_budget;
 
 /// Typed page outcome for measurement hygiene.
 ///
@@ -118,20 +120,6 @@ impl ChallengeVerdict {
             Self::ThinShell => "thin-shell",
         }
     }
-}
-
-/// Shared structural anti-bot challenge classifier.
-///
-/// FP-B1: this is now a thin delegate to the single canonical classifier
-/// [`crate::classify::engine_classify`] so `page.rs`, `holistic_sweep`,
-/// and the audit harness can never disagree about the same body again.
-/// The per-marker / per-gate logic (and its rationale — weak markers
-/// only count stub-sized, etc.) lives there as the single source of
-/// truth; this wrapper keeps the four navigate-loop call sites stable.
-fn body_has_challenge_marker(body: &str) -> bool {
-    crate::classify::engine_classify(body)
-        .verdict
-        .is_challenge()
 }
 
 /// Public-engine interstitial detector for one challenge vendor.
@@ -416,18 +404,6 @@ pub struct Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
-        // Reap any Workers this page's V8 isolate spawned but never
-        // explicitly `worker.terminate()`'d from JS. Without this,
-        // each orphan worker keeps a 64 MB stack OS thread + child
-        // JsRuntime heap alive for the rest of the process — the
-        // dominant memory leak observed in the cold-sweep RSS curve
-        // (cnn / bloomberg / youtube / discord / udemy and ~8 others
-        // produce >15 MB step-ups that never reclaim).
-        {
-            let op_state = self.event_loop.runtime_mut().op_state();
-            let mut state = op_state.borrow_mut();
-            crate::js_runtime::extensions::worker_ext::drain_owned_workers(&mut state);
-        }
         // Drop children (newer isolates) before parent (older isolate)
         // V8 requires reverse drop order
         while self.children.pop().is_some() {}
@@ -479,8 +455,7 @@ impl Page {
     /// Delegates to the shared structural classifier so the
     /// false-positive tightening applies everywhere.
     pub fn is_anti_bot_challenge(&mut self) -> bool {
-        let body = self.content();
-        body_has_challenge_marker(&body)
+        self.look().class.verdict.is_challenge()
     }
 
     /// Typed page outcome.
@@ -521,36 +496,27 @@ impl Page {
         url: &str,
         profile: crate::stealth::StealthProfile,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let runtime = BrowserJsRuntime::with_options(
+        let client = crate::net::HttpClient::shared(&profile)
+            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
                 stylesheets,
+                base_url: url::Url::parse(url).ok(),
                 is_secure_context: is_secure_url(url),
+                http_client: Some(client.clone()),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        // Set location.href (URL-state setup, not a real navigation —
-        // reset the nav-pending signal afterward so subsequent
-        // run_until_idle calls don't short-circuit).
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
-
-        // Share the HTTP client with JS fetch()
-        let client = crate::net::HttpClient::shared(&profile)
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        crate::page_spa::begin_first_document(&mut event_loop, url);
 
         // Execute inline scripts (fast mode skips external scripts by default)
         for (i, script) in scripts.iter().enumerate() {
@@ -582,9 +548,9 @@ impl Page {
     /// Much faster than creating a new Page (~2ms vs ~17ms) since it skips
     /// V8 isolate creation and bootstrap script execution.
     pub fn reload_html(&mut self, html: &str, url: &str) {
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
         // Swap DOM in existing runtime (no new V8 isolate needed)
@@ -593,14 +559,8 @@ impl Page {
         // Drop old iframe children in strict LIFO order
         iframe::drop_children_lifo(&mut self.children);
 
-        // Update URL (URL-state setup, not a real navigation).
         self.url = url.to_string();
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        self.event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        self.event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
+        crate::page_spa::begin_next_document(&mut self.event_loop, url);
 
         // Execute inline scripts in document order
         for (i, script) in scripts.iter().enumerate() {
@@ -629,7 +589,7 @@ impl Page {
         url: &str,
         profile: Option<crate::stealth::StealthProfile>,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let dom = crate::html_parser::parse_html(html);
+        let mut dom = crate::html_parser::parse_html(html);
 
         // Install CSP from any meta-tags present in the HTML (this code
         // path is for tests / synthetic HTML — there are no response
@@ -658,34 +618,28 @@ impl Page {
         }
 
         // Find scripts and stylesheets before handing DOM to runtime
-        let scripts = script_runner::find_scripts(&dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let runtime = BrowserJsRuntime::with_options(
-            dom,
-            BrowserRuntimeOptions {
-                stealth_profile: profile.clone(),
-                stylesheets,
-                is_secure_context: is_secure_url(url),
-                ..Default::default()
-            },
-        );
-        let mut event_loop = BrowserEventLoop::new(runtime);
-
-        // Set location.href (URL-state setup, not a real navigation).
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
-
-        // Share the HTTP client with JS fetch()
-        let p = profile.unwrap_or_else(crate::stealth::presets::chrome_160_ru);
+        let p = profile.clone();
+        let p = p.unwrap_or_else(crate::stealth::presets::chrome_160_ru);
         let client = crate::net::HttpClient::new(&p)
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        let runtime = BrowserJsRuntime::try_with_options(
+            dom,
+            BrowserRuntimeOptions {
+                stealth_profile: profile,
+                stylesheets,
+                base_url: url::Url::parse(url).ok(),
+                is_secure_context: is_secure_url(url),
+                http_client: Some(client.clone()),
+                ..Default::default()
+            },
+        )?;
+        let mut event_loop = BrowserEventLoop::new(runtime);
+
+        crate::page_spa::begin_first_document(&mut event_loop, url);
 
         // Execute scripts in document order
         for (i, script) in scripts.iter().enumerate() {
@@ -749,7 +703,10 @@ impl Page {
         // beacons + setInterval polling otherwise prevent "idle" indefinitely.
         // 8s comfortably covers a fast PoW (<1s), a turnstile-style
         // widget (2-4s), and most JS-heavy first-paint flows.
-        event_loop.run_until_idle(Duration::from_secs(8)).await?;
+        let limit = Duration::from_secs(8);
+        if let Err(error) = crate::page_spa::come_to_rest(&mut event_loop, limit, None).await {
+            tracing::warn!(%error, "event loop error");
+        }
 
         // Process <iframe srcdoc="..."> elements
         // Parse srcdoc HTML and execute scripts within an isolated scope
@@ -758,7 +715,7 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, url)
         };
         for iframe_info in &iframes {
             if let Some(srcdoc) = &iframe_info.srcdoc {
@@ -788,11 +745,14 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, url)
         };
         for info in &iframes {
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, &p, &client).await {
+                let limit = DEFAULT_EVAL_TIMEOUT;
+                let child =
+                    iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, &p, &client, limit);
+                match child.await {
                     Ok(child) => children.push(child),
                     Err(e) => tracing::warn!(error = %e, "iframe srcdoc error"),
                 }
@@ -857,17 +817,19 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, base_url)
         };
         let already: Vec<_> = self.children.iter().map(|c| c.node_id).collect();
+        let limit = DEFAULT_EVAL_TIMEOUT;
         let mut materialized = 0usize;
         for info in &iframes {
             if already.contains(&info.node_id) {
                 continue; // already a real child context — not script-new
             }
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client).await
-                {
+                let child =
+                    iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client, limit);
+                match child.await {
                     Ok(child) => {
                         self.children.push(child);
                         materialized += 1;
@@ -884,6 +846,7 @@ impl Page {
                         &full_src,
                         client,
                         Some(profile),
+                        limit,
                     )
                     .await
                     {
@@ -904,7 +867,6 @@ impl Page {
 
     /// Evaluate arbitrary JavaScript and return the result as a string.
     pub fn evaluate(&mut self, js: &str) -> Result<String, deno_core::error::AnyError> {
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.event_loop.execute_script(js)
     }
@@ -927,13 +889,18 @@ impl Page {
         self.event_loop.runtime_mut().collect_garbage();
     }
 
+    /// The reason if the scripts of this page were stopped for good, as they
+    /// used up their memory. The document can still be read.
+    pub fn memory_error(&mut self) -> Option<deno_core::error::AnyError> {
+        self.event_loop.runtime_mut().memory_error()
+    }
+
     /// Run scripts and wait for completion.
     pub async fn evaluate_async(
         &mut self,
         js: &str,
         timeout: Duration,
     ) -> Result<IdleReason, deno_core::error::AnyError> {
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.execute_and_run(js, timeout).await
     }
 
@@ -947,10 +914,11 @@ impl Page {
         crate::dom_text::serialize_page_html(self)
     }
 
-    /// Get human-visible text content of the body (excluding `<script>`,
-    /// `<style>`, `<noscript>`, `<template>`, and hidden subtrees).
+    /// The text of the page as a person sees it: `document.body.innerText`,
+    /// with the content of shadow roots, plain spaces and at most one blank
+    /// line in a row.
     pub fn text_content(&mut self) -> String {
-        crate::dom_text::extract_page_visible_text(self)
+        crate::view::page_text(self)
     }
 
     /// Get text content of an element matching a selector.
@@ -993,9 +961,10 @@ impl Page {
         self.type_sync(selector, text)
     }
 
-    /// Get the page URL.
-    pub fn url(&self) -> &str {
-        &self.url
+    /// The address of the page, which its scripts can change.
+    pub fn url(&self) -> String {
+        let address = self.event_loop.runtime().address();
+        address.unwrap_or_else(|| self.url.clone())
     }
 
     /// Replace this page's [`crate::ChallengeSolver`] list. Returns the
@@ -1325,7 +1294,7 @@ impl Page {
         let html = resp.text();
         let resp_url = resp.url.clone();
         let timings = resp.timings.clone();
-        let has_spa_wait = init_cfg.has_spa_wait;
+        let has_spa_wait = init_cfg.wait.is_some();
         let mut outcome = Box::pin(Self::navigate_loop_internal(
             html,
             resp_url,
@@ -1351,7 +1320,7 @@ impl Page {
             .event_loop()
             .runtime_mut()
             .record_resource_timing(timings);
-        let keep_cpu = has_spa_wait && outcome.wait_error.is_none();
+        let keep_cpu = has_spa_wait && outcome.wait_error.is_none() && !outcome.has_waited;
         outcome
             .page
             .event_loop()
@@ -1432,7 +1401,7 @@ impl Page {
     ///   (`__resetPageGlobals()` in `cleanup_bootstrap.js`) — everything
     ///   added since the engine marked its baseline.
     /// - Workers the page spawned but never `terminate()`d
-    ///   (`drain_owned_workers`), which `Page::drop` also does.
+    ///   (`worker_ext::end_own_workers`).
     /// - `_chromia.__pendingNavigation` — spurious value left by the
     ///   `location.href = …` setter inside the previous build.
     /// - `_chromia.__fetchLog` — DevTools-style network log; must
@@ -1454,22 +1423,19 @@ impl Page {
     ///   These are the expensive bits we're reusing.
     pub fn reset_for_reuse(&mut self) {
         self.clear_pending_eval_promise();
-        self.event_loop.runtime_mut().reset_webidl_for_reuse();
-        self.event_loop.runtime_mut().reset_internal_page_state();
-        let _ = self.event_loop.runtime_mut().reset_page_globals();
-        // Reap Workers the OUTGOING page spawned but never terminated. The
-        // warm path reuses this isolate across navs, so — unlike the cold
-        // `Page::drop` path, which already calls this — orphan Workers would
-        // otherwise accumulate (64 MB stack + child JsRuntime EACH), driving
-        // the single-process pool runaway (GATE_PERFORMANCE §5: 1.7 GB RSS,
-        // stuck ~site 104). Mirrors the Drop reaper so warm reuse holds steady
-        // RSS across hundreds of navigations. Timers (`__cancelAllTimers` +
-        // `replace_dom` TimerState reset) and child isolates (`children.clear`)
-        // are already handled on the warm path; Workers were the gap.
+        crate::cdp::runtime::forget_document(self);
+        let runtime = self.event_loop.runtime_mut();
+        runtime.remove_page_globals();
+        runtime.reset_webidl_for_reuse();
+        runtime.reset_internal_page_state();
+        runtime.restore_page_handlers();
+        // A new page would end the workers and blobs of this one by itself.
         {
             let op_state = self.event_loop.runtime_mut().op_state();
             let mut state = op_state.borrow_mut();
-            crate::js_runtime::extensions::worker_ext::drain_owned_workers(&mut state);
+            crate::js_runtime::deliveries::end_all(&mut state);
+            crate::js_runtime::extensions::worker_ext::end_own_workers(&mut state);
+            crate::js_runtime::extensions::worker_ext::revoke_own_blobs(&mut state);
             #[cfg(feature = "debug")]
             if let Some(dom_state) = state.try_borrow_mut::<crate::js_runtime::state::DomState>() {
                 dom_state.clear_debug_history();
@@ -1529,7 +1495,7 @@ impl Page {
         };
         let client = crate::net::HttpClient::shared(&profile)
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        self.event_loop.runtime_mut().set_http_client(&client);
         // The warm/PagePool reuse path previously skipped the cross-domain
         // cookie-collision scrub the cold path runs, so a pooled Page could
         // silently serve a stale stub.
@@ -1561,7 +1527,7 @@ impl Page {
 
         // Single-pass HTML parse shared by CSP extraction and DOM/subresource
         // collection (zero duplicate HTML5ever parses on warm navigation).
-        let dom = {
+        let mut dom = {
             let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
             let dom = crate::html_parser::parse_html(&html);
             let csp_n = crate::page_build_helpers::install_navigation_csp(
@@ -1578,9 +1544,9 @@ impl Page {
         };
         wmark!("parse_html + CSP set");
 
-        let scripts_meta = script_runner::find_scripts(&dom);
+        let scripts_meta = script_runner::find_scripts(&mut dom, &resp_url);
         let (stylesheet_entries, resource_hints) =
-            stylesheet_collector::collect_head_resources(&dom);
+            stylesheet_collector::collect_head_resources(&dom, &resp_url);
 
         // Parallel fetch external CSS + external scripts. Mirrors the
         // cold build path; we only inline the bits we actually need
@@ -1738,7 +1704,7 @@ impl Page {
         self.reset_for_reuse();
         wmark!("reset_for_reuse");
 
-        // Swap DOM (also resets `TimerState` Rust-side).
+        // Swap DOM.
         self.event_loop.runtime_mut().replace_dom(dom, stylesheets);
         iframe::drop_children_lifo(&mut self.children);
         self.url = resp_url.clone();
@@ -1755,15 +1721,7 @@ impl Page {
             build_deadline,
         );
 
-        // Seed `location` for this navigation. The `reset_nav_pending` now
-        // scrubs the spurious `__pendingNavigation` the setter writes, so
-        // downstream `PENDING_NAV_JS` reads see a clean empty value.
-        let url_js = resp_url.replace('\\', "\\\\").replace('\'', "\\'");
-        let _ = self
-            .event_loop
-            .execute_script(&format!("location.href = '{}';", url_js));
-        self.event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(&resp_url);
+        crate::page_spa::begin_next_document(&mut self.event_loop, &resp_url);
 
         // Refresh `document.cookie` for the new origin from the client's jar.
         crate::page_persistence::sync_js_cookies_from_client(
@@ -1798,14 +1756,15 @@ impl Page {
         // (recorded in pure-Rust `InternalPageState.pending_navigation`).
         crate::page_spa::scan_meta_refresh(&mut self.event_loop);
 
-        // Final drain to let async work settle. Same cap as the cold
-        // build phase — humanize timers are unref'd so they don't pin.
-        let _ = self
-            .event_loop
-            .run_until_idle(Duration::from_millis(500))
-            .await;
-        // Always stop & join the V8 deadline watcher BEFORE checking `fired`
-        // and cancelling termination so no race window remains.
+        // Wait for the rest of the page as long as for that of a new one.
+        let rest = crate::page_spa::resolve_build_drain_timeout(
+            None,
+            Some(_build_watcher.remaining()),
+            false,
+        );
+        let _ = crate::page_spa::come_to_rest(&mut self.event_loop, rest, None).await;
+        // Always stop the V8 deadline watcher BEFORE checking `fired` and
+        // cancelling termination so no race window remains.
         if _build_watcher.stop_and_was_fired() {
             self.event_loop.runtime_mut().set_js_terminated(true);
         }
@@ -1854,7 +1813,7 @@ impl Page {
         // redundant second full `html5ever` parse on iter 0). Headers + meta-tag
         // CSPs both contribute; interstitial challenges relax origin CSP so the
         // self-solve bundle can run.
-        let mut preparsed_initial_dom = {
+        let dom = {
             let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
             let dom = crate::html_parser::parse_html(&html);
             let relax_csp = solvers.iter().any(|s| s.relax_response_csp(&html))
@@ -1869,7 +1828,7 @@ impl Page {
                 debug_nav,
             );
             _p_parse.set_detail_with(|| format!("html_bytes={} csp={csp_n}", html.len()));
-            Some(dom)
+            dom
         };
 
         // Pending navigations are now tracked natively in Rust `InternalPageState`.
@@ -1925,11 +1884,17 @@ impl Page {
         // (len<4096 + both envelope markers) ⇒ false for every non-AWS
         // site ⇒ zero regression.
         let started_as_awswaf_challenge = is_awswaf_challenge(&html);
+        let started_as_challenge = started_as_interstitial_challenge
+            || started_as_seccpt_challenge
+            || started_as_managed_challenge
+            || started_as_awswaf_challenge;
         let mut current_html = html;
+        let mut parsed_html = Some(dom);
         let mut current_url = resp_url;
         let mut origin_carry = crate::page_persistence::NavOriginCarry::new(initial_state);
         let mut last_accept_ch_upgrade = accept_ch_upgrade;
         let mut accept_ch_retry_done = false;
+        let mut cookie_retry_done = false;
 
         // Wall-clock budget for this entire navigate_with_init call.
         // Default 50 s leaves headroom under the antibot_smoke 60 s wrapper.
@@ -2063,7 +2028,11 @@ impl Page {
             let (iter_origin, storage_for_iter, idb_for_iter) =
                 origin_carry.prepare_iteration(&current_url);
 
+            let dom = parsed_html
+                .take()
+                .unwrap_or_else(|| crate::html_parser::parse_html(&current_html));
             let mut page = Box::pin(Self::build_page_with_scripts_init_and_storage(
+                dom,
                 &current_html,
                 &current_url,
                 &profile,
@@ -2073,7 +2042,7 @@ impl Page {
                 idb_for_iter,
                 origin_carry.snapshot_origins(),
                 budget.explicit_ref(),
-                (preparsed_initial_dom.take(), streaming_preloads.take()),
+                streaming_preloads.take(),
             ))
             .await?;
 
@@ -2104,18 +2073,22 @@ impl Page {
                 let drain_timeout = crate::page_spa::resolve_iter_drain_timeout(
                     &budget,
                     _watcher.remaining(),
-                    init_cfg.has_spa_wait && !page.is_anti_bot_challenge(),
+                    init_cfg.wait.is_some() && !page.is_anti_bot_challenge(),
                 );
                 let _p_iter_drain = crate::perf_profile::PhaseGuard::start("loop_iter_drain");
-                if !drain_timeout.is_zero()
+                // A page that did not come to rest while it was built, because a
+                // request hangs for example, would not do so now either.
+                let may_rest = page.event_loop().came_to_rest() || page.is_anti_bot_challenge();
+                if may_rest
+                    && !drain_timeout.is_zero()
                     && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
                 {
                     tracing::warn!(error = %e, "navigate event loop error");
                 }
 
-                // Always stop & join the V8 deadline watcher BEFORE checking
-                // `fired` and cancelling termination so the watcher thread
-                // cannot fire `terminate_execution()` after check or cancel.
+                // Always stop the V8 deadline watcher BEFORE checking `fired`
+                // and cancelling termination so the deadline thread cannot
+                // fire `terminate_execution()` after check or cancel.
                 if _watcher.stop_and_was_fired() {
                     page.event_loop().runtime_mut().set_js_terminated(true);
                 }
@@ -2157,53 +2130,27 @@ impl Page {
             // CHL markers always continue iterating (cookie-delta retry path
             // below kicks in). Tiny-body responses also continue (challenges
             // often start as <50 KB stubs).
-            if iter == start_iter {
-                let body_len: usize = page
-                    .event_loop()
-                    .execute_script("document.body ? document.body.outerHTML.length : 0")
-                    .unwrap_or_default()
-                    .parse()
-                    .unwrap_or(0);
-                let is_chl = page.is_anti_bot_challenge();
-
-                // SSR-preservation. Client hydration can CLEAR the server-
-                // rendered DOM and then fail to rebuild it headless, collapsing
-                // a full SSR page to an empty body. Seen on shopify: its inline
-                // `<script type="module">` (React Router 7 / Remix) hydrates,
-                // wipes the 410 KB SSR body, then never finishes the client
-                // render → body=0. Running the module made us STRICTLY worse
-                // than ignoring it (the SSR HTML was already the full page).
-                // When the rendered body is below the pass floor but the server
-                // HTML carried a substantial document, the SSR content IS the
-                // page: rebuild the static server DOM via reload_html (the
-                // destructive inline module re-throws under classic eval and is
-                // skipped, so the SSR body survives). Gated on !challenge (the
-                // challenge-solve path owns small bodies) and a large server
-                // HTML (challenge stubs are tiny) — and we only KEEP the restore
-                // if it actually yields a passing body, so a genuinely-thin page
-                // is never falsely inflated.
-                if !is_chl && body_len < 15_000 && current_html.len() > 50_000 {
-                    page.reload_html(&current_html, &current_url);
-                    let _ = page
-                        .event_loop()
-                        .run_until_idle(Duration::from_millis(200))
-                        .await;
-                    let restored: usize = page
-                        .event_loop()
-                        .execute_script("document.body ? document.body.outerHTML.length : 0")
-                        .unwrap_or_default()
-                        .parse()
-                        .unwrap_or(0);
-                    if restored >= 15_000 {
-                        tracing::debug!(
-                            body_len,
-                            restored,
-                            "[navigate] SSR-preservation restored server DOM"
-                        );
-                        return Ok(NavigateTabOutcome::ok(page));
-                    }
+            //
+            // A page that wants to go elsewhere is not the one to return.
+            let is_chl = page.is_anti_bot_challenge();
+            let is_restored = iter == start_iter
+                && !is_chl
+                && !page.event_loop().runtime().nav_pending()
+                && page.restore_if_emptied(&current_html);
+            // What the caller waits for may be in a document that comes after.
+            let comes_again = last_accept_ch_upgrade && !accept_ch_retry_done;
+            let may_be_it = !is_chl && !started_as_challenge && !comes_again;
+            if let Some(wait) = init_cfg.wait.as_ref().filter(|_| may_be_it) {
+                let limit = compute_spa_wait_budget(explicit_nav_budget, nav_started_at.elapsed());
+                if let Some(met) = Box::pin(page.wait_or_leave(wait, limit)).await {
+                    return Ok(NavigateTabOutcome::waited(page, met));
                 }
-
+            }
+            if is_restored {
+                return Ok(NavigateTabOutcome::ok(page));
+            }
+            if iter == start_iter && !page.event_loop().runtime().nav_pending() {
+                let body_len = page.look().body_len;
                 if !is_chl && body_len > 50 * 1024 {
                     let ready_state = page
                         .event_loop()
@@ -2241,7 +2188,7 @@ impl Page {
                 // full nav budget waiting for is_pending=false — which
                 // never arrives because React's scheduler keeps queuing
                 // setTimeout work forever. Empirically, pending state in
-                // steady-state is ~33 op_timer_sleep, cycling
+                // steady-state is ~33 timers, cycling
                 // 33→18→1→33 driven by React.
                 //
                 // The mount-populated check is intentionally cheap (single
@@ -2291,11 +2238,7 @@ impl Page {
             // on first hit.
             if pending_nav.is_none()
                 && !page.event_loop().runtime_mut().is_js_terminated()
-                && (page.is_anti_bot_challenge()
-                    || started_as_interstitial_challenge
-                    || started_as_seccpt_challenge
-                    || started_as_managed_challenge
-                    || started_as_awswaf_challenge)
+                && (is_chl || started_as_challenge)
             {
                 let poll_limit = budget.clamp_timeout(Duration::from_secs(90));
                 let _poll_watcher = (!poll_limit.is_zero()).then(|| {
@@ -2314,8 +2257,8 @@ impl Page {
                     }
                     let step = Duration::from_millis(200)
                         .min(deadline.saturating_duration_since(std::time::Instant::now()));
-                    let _ = page.event_loop().run_until_idle(step).await;
-                    let _ = page
+                    page.event_loop().run_for(step).await;
+                    let new_frames = page
                         .rematerialize_iframes(&current_url, &client, &profile)
                         .await;
                     pending_nav = page.event_loop().runtime_mut().take_pending_navigation();
@@ -2411,6 +2354,10 @@ impl Page {
                             }
                             break;
                         }
+                    }
+                    // A page where nothing goes on any more stays what it is.
+                    if new_frames == 0 && page.event_loop().is_settled() {
+                        break;
                     }
                 }
                 if _poll_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
@@ -2514,13 +2461,10 @@ impl Page {
                 //
                 // Also retry if the origin just upgraded to Accept-CH.
                 // Only retry ONCE for the upgrade.
-                if (page.is_anti_bot_challenge()
-                    || started_as_interstitial_challenge
-                    || started_as_seccpt_challenge
-                    || started_as_managed_challenge
-                    || started_as_awswaf_challenge
-                    || (last_accept_ch_upgrade && !accept_ch_retry_done))
-                    && iter + 1 < iterations
+                if iter + 1 < iterations
+                    && (page.is_anti_bot_challenge()
+                        || started_as_challenge
+                        || (last_accept_ch_upgrade && !accept_ch_retry_done))
                 {
                     let cookies_after: String = if let Some(p) = parsed_current.as_ref() {
                         client.cookies_for_url(p).await.unwrap_or_default()
@@ -2552,9 +2496,12 @@ impl Page {
                         eprintln!("[seccpt-trace] post-bundle cookie={secck} __fetchLog={fl}");
                     }
 
-                    let mut should_retry = (cookies_after != cookies_before
-                        && !cookies_after.is_empty())
-                        || (last_accept_ch_upgrade && !accept_ch_retry_done);
+                    // A plain "403 Forbidden" page looks like a challenge too,
+                    // and may well count visits in a cookie.
+                    let may_retry = !cookie_retry_done || started_as_challenge;
+                    let mut should_retry =
+                        (may_retry && cookies_after != cookies_before && !cookies_after.is_empty())
+                            || (last_accept_ch_upgrade && !accept_ch_retry_done);
 
                     // If a solver already reported the challenge solved
                     // this iteration, DON'T retry just because a cookie
@@ -2564,6 +2511,7 @@ impl Page {
                     }
 
                     if should_retry {
+                        cookie_retry_done = true;
                         if last_accept_ch_upgrade {
                             accept_ch_retry_done = true;
                         }
@@ -2747,15 +2695,10 @@ impl Page {
                 return Ok(NavigateTabOutcome::ok(page));
             }
 
-            let Some(p) = pending_nav else {
+            let Some(mut p) = pending_nav else {
                 return Ok(NavigateTabOutcome::ok(page));
             };
-            let pending_url = p.url.as_str();
-            let pending_method = p.method;
-            let pending_body = p.body;
-            let kind = p.kind.as_str();
-
-            if pending_url.is_empty() {
+            if p.url.is_empty() {
                 return Ok(NavigateTabOutcome::ok(page));
             }
 
@@ -2766,11 +2709,11 @@ impl Page {
             // Example: JS that sets location.href='about:blank' in an
             // iframe bootstrap previously bubbled through the pending-nav
             // harvester as a hard error.
-            let next_url = match Self::resolve_url(&current_url, pending_url) {
+            let next_url = match Self::resolve_url(&current_url, &p.url) {
                 Some(u) => u,
                 None => return Ok(NavigateTabOutcome::ok(page)),
             };
-            tracing::debug!(kind = kind, url = %next_url, method = %pending_method, "navigate pending navigation");
+            tracing::debug!(kind = %p.kind, url = %next_url, method = %p.method, "navigate pending navigation");
 
             if iter + 1 == iterations {
                 tracing::warn!(
@@ -2813,7 +2756,7 @@ impl Page {
             // session header). A fresh Rust-side GET bypasses that patch.
             // Try the refetch through the live V8 fetch first; if the result
             // still looks like a challenge, fall back to the normal Rust path.
-            let same_host_reload = pending_method == "GET" && page.is_anti_bot_challenge() && {
+            let same_host_reload = p.method == "GET" && page.is_anti_bot_challenge() && {
                 let cur = url::Url::parse(&current_url).ok();
                 let nxt = url::Url::parse(&next_url).ok();
                 matches!(
@@ -2868,7 +2811,7 @@ impl Page {
                     while std::time::Instant::now() < dd_deadline {
                         let step = Duration::from_millis(250)
                             .min(dd_deadline.saturating_duration_since(std::time::Instant::now()));
-                        let _ = page.event_loop().run_until_idle(step).await;
+                        page.event_loop().run_for(step).await;
                         if let Some(p) = parsed_cur.as_ref() {
                             let now = client.cookies_for_url(p).await.unwrap_or_default();
                             // FP-D3: require a genuine solve (cookie +
@@ -2885,6 +2828,9 @@ impl Page {
                                 }
                                 break;
                             }
+                        }
+                        if page.event_loop().is_settled() {
+                            break;
                         }
                     }
                     if _dd_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
@@ -2960,10 +2906,9 @@ impl Page {
                 None
             };
 
-            origin_carry.capture_page_state(&mut page, iter_origin);
-            drop(page);
-
             if let Some(html) = v8_refetched {
+                origin_carry.capture_page_state(&mut page, iter_origin);
+                drop(page);
                 if debug_nav {
                     eprintln!(
                         "[navigate] iter={} USING V8-fetched body ({} bytes)",
@@ -2977,83 +2922,25 @@ impl Page {
             }
 
             if debug_nav {
-                eprintln!(
-                    "[navigate] iter={} FETCH {} {}",
-                    iter, pending_method, next_url
-                );
+                eprintln!("[navigate] iter={} FETCH {} {}", iter, p.method, next_url);
             }
 
-            // Fetch the next page. For form POSTs we must send the form
-            // Content-Type or the server can't parse the body. For GETs that
-            // are same-origin reload-style navigations (location.href/reload
-            // assign from JS), use reload-semantic headers so engines can
-            // distinguish a solved-session reload from a fresh user nav.
-            let resp = if pending_method == "POST" {
-                let post_headers = vec![
-                    (
-                        "content-type".to_string(),
-                        "application/x-www-form-urlencoded".to_string(),
-                    ),
-                    ("origin".to_string(), {
-                        url::Url::parse(&current_url)
-                            .ok()
-                            .and_then(|u| u.origin().ascii_serialization().into())
-                            .unwrap_or_default()
-                    }),
-                    ("referer".to_string(), current_url.clone()),
-                ];
-                budget
-                    .run_http(
-                        "pending POST navigation",
-                        client.post_bytes_follow(
-                            &next_url,
-                            pending_body.as_deref().unwrap_or("").as_bytes(),
-                            &post_headers,
-                            10,
-                        ),
-                    )
-                    .await?
-            } else {
-                let same_origin = {
-                    let a = url::Url::parse(&current_url).ok();
-                    let b = url::Url::parse(&next_url).ok();
-                    matches!((a, b), (Some(u), Some(v)) if u.host_str() == v.host_str())
-                };
-                if same_origin {
-                    let accept_ch_upgraded = if let Ok(u) = url::Url::parse(&current_url) {
-                        client.has_accept_ch(u.host_str().unwrap_or_default()).await
-                    } else {
-                        false
-                    };
-                    let mut reload_hdrs = crate::net::headers::nav_headers_reload(
-                        &profile,
-                        &current_url,
-                        accept_ch_upgraded,
-                    );
-                    for (k, v) in &harvested_kpsdk {
-                        reload_hdrs.push((k.clone(), v.clone()));
-                    }
-                    let resp = budget
-                        .run_http(
-                            "same-origin reload",
-                            client.get_follow_exact_headers(&next_url, &reload_hdrs, 10),
-                        )
-                        .await?;
-
-                    if debug_nav && (resp.status == 498 || resp.status == 403 || resp.status == 429)
-                    {
-                        eprintln!("[navigate] reload response headers ({}):", resp.status);
-                        for (k, v) in &resp.headers {
-                            eprintln!("  {}: {}", k, v);
-                        }
-                    }
-                    resp
-                } else {
-                    budget
-                        .run_http("pending GET navigation", client.get_follow(&next_url, 10))
-                        .await?
-                }
+            p.url = next_url;
+            let follower = crate::page_follow::Follower {
+                profile: &profile,
+                client: &client,
+                address: &current_url,
+                budget: &budget,
+                wait: init_cfg.wait.as_ref(),
+                tries: iterations - iter - 1,
             };
+            let found = Box::pin(follower.next_document(page, p, harvested_kpsdk)).await;
+            let (outcome, Some(resp)) = found else {
+                return Ok(found.0);
+            };
+            let mut page = outcome.page;
+            origin_carry.capture_page_state(&mut page, iter_origin);
+            drop(page);
             current_html = resp.text();
             current_url = resp.url.clone();
             last_accept_ch_upgrade = resp.accept_ch_upgrade;
@@ -3093,6 +2980,7 @@ impl Page {
         init_cfg: &crate::page_persistence::NavInitConfig,
     ) -> Result<Self, deno_core::error::AnyError> {
         Self::build_page_with_scripts_init_and_storage(
+            crate::html_parser::parse_html(html),
             html,
             url,
             profile,
@@ -3102,16 +2990,17 @@ impl Page {
             None,
             crate::profile_store::PersistedState::default(),
             None,
-            (None, None),
+            None,
         )
         .await
     }
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "internal page builder threads persisted IndexedDB, multi-origin state, optional nav budget, and single-pass preparsed DOM"
+        reason = "internal page builder threads the parsed document, persisted IndexedDB, multi-origin state, and optional nav budget alongside existing build options"
     )]
     async fn build_page_with_scripts_init_and_storage(
+        mut dom: Dom,
         html: &str,
         url: &str,
         profile: &crate::stealth::StealthProfile,
@@ -3123,12 +3012,8 @@ impl Page {
         indexed_db: Option<serde_json::Value>,
         persisted_origins: crate::profile_store::PersistedState,
         explicit_budget: Option<&crate::page_persistence::NavBudget>,
-        preparsed_and_preloads: (
-            Option<Dom>,
-            Option<crate::net::streaming_html::LiveHtmlPreloader>,
-        ),
+        streaming_preloads: Option<crate::net::streaming_html::LiveHtmlPreloader>,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let (preparsed_dom, streaming_preloads) = preparsed_and_preloads;
         let bp_trace = std::env::var("CHROMIA_BUILD_PROFILE").is_ok();
         let bp_t0 = std::time::Instant::now();
         macro_rules! mark {
@@ -3138,39 +3023,31 @@ impl Page {
                 }
             };
         }
-        let (dom, scripts, stylesheet_entries, resource_hints) = {
-            let reused_dom = preparsed_dom.is_some();
-            let mut _p_parse = crate::perf_profile::PhaseGuard::start(if reused_dom {
-                "build_collect_resources"
-            } else {
-                "build_parse_html_collect"
-            });
-            let dom = preparsed_dom.unwrap_or_else(|| crate::html_parser::parse_html(html));
-            let scripts = script_runner::find_scripts(&dom);
+        let (scripts, stylesheet_entries, resource_hints) = {
+            let mut _p_collect = crate::perf_profile::PhaseGuard::start("build_collect_resources");
+            let scripts = script_runner::find_scripts(&mut dom, url);
             let (stylesheet_entries, resource_hints) =
-                stylesheet_collector::collect_head_resources(&dom);
-            _p_parse.set_detail_with(|| {
+                stylesheet_collector::collect_head_resources(&dom, url);
+            _p_collect.set_detail_with(|| {
                 format!(
-                    "html_bytes={} scripts={} stylesheets={} hints={}/{}/{} reused_dom={}",
+                    "html_bytes={} scripts={} stylesheets={} hints={}/{}/{}",
                     html.len(),
                     scripts.len(),
                     stylesheet_entries.len(),
                     resource_hints.preconnects.len(),
                     resource_hints.modulepreloads.len(),
-                    resource_hints.script_preloads.len() + resource_hints.style_preloads.len(),
-                    reused_dom
+                    resource_hints.script_preloads.len() + resource_hints.style_preloads.len()
                 )
             });
-            (dom, scripts, stylesheet_entries, resource_hints)
+            (scripts, stylesheet_entries, resource_hints)
         };
-        mark!("parse_html + find_scripts + find_stylesheets");
+        mark!("find_scripts + find_stylesheets");
 
         let (stylesheets, prefetched, all_timings) =
             crate::page_build_helpers::fetch_build_subresources(
                 url,
                 profile,
                 client,
-                &dom,
                 &stylesheet_entries,
                 &scripts,
                 &resource_hints,
@@ -3190,7 +3067,7 @@ impl Page {
                 let ss_b: usize = stylesheets.iter().map(String::len).sum();
                 format!("init_css={} ({}KB)", stylesheets.len(), ss_b / 1024)
             });
-            let runtime = BrowserJsRuntime::with_options(
+            let runtime = BrowserJsRuntime::try_with_options(
                 dom,
                 crate::tab_context::PageRuntimeBuild {
                     url,
@@ -3202,7 +3079,7 @@ impl Page {
                     init_cfg,
                 }
                 .into_options(),
-            );
+            )?;
             BrowserEventLoop::new(runtime)
         };
         mark!("BrowserJsRuntime::with_options (V8 isolate + bootstrap)");
@@ -3231,31 +3108,13 @@ impl Page {
             ))
         };
 
-        // Set location (URL-state setup, not a real navigation —
-        // reset the nav-pending signal so subsequent run_until_idle calls
-        // don't short-circuit immediately, see crates/event_loop).
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        if let Err(e) = event_loop.execute_script(&format!("location.href = '{}';", url_js)) {
-            tracing::error!(error = %e, "Failed to set location");
-        }
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
-        let loc = event_loop
-            .execute_script("globalThis.location.href")
-            .unwrap_or_default();
-        tracing::debug!(location = %loc, "Location set");
-        mark!("location.href setup + reset_nav_pending");
+        crate::page_spa::begin_first_document(&mut event_loop, url);
+        mark!("begin_first_document");
 
         // Synchronize JS-visible cookies from the client's jar directly into
         // pure-Rust `InternalPageState.js_cookies` before any page scripts run.
         crate::page_persistence::sync_js_cookies_from_client(&mut event_loop, client, url).await;
         mark!("sync_js_cookies_from_client");
-
-        // Snapshot engine-owned globals and `on*` handlers as the warm-reuse
-        // reset baseline purely in Rust/`v8::Private` (zero JS instrumentation
-        // wrappers on `document.cookie`, `window.onerror`, `fetch`, or `XHR`).
-        event_loop.runtime_mut().mark_globals_baseline();
-        mark!("mark_globals_baseline");
 
         // If the initial document is an anti-bot challenge, keep long timers
         // ref'd via pure-Rust `InternalPageState.keep_long_timers_refed` (zero
@@ -3266,7 +3125,7 @@ impl Page {
             || html.contains("sec-cpt-if")
             || crate::classify::is_managed_challenge_doc(html);
         if doc_is_challenge {
-            event_loop.runtime_mut().set_keep_long_timers_refed(true);
+            crate::page_build_helpers::enter_challenge_mode(&mut event_loop);
         }
 
         // Execute scripts in document order using pre-fetched code.
@@ -3302,7 +3161,7 @@ impl Page {
         let build_drain = crate::page_spa::resolve_build_drain_timeout(
             explicit_budget,
             _build_watcher.as_ref().map(V8DeadlineWatcher::remaining),
-            init_cfg.has_spa_wait,
+            init_cfg.wait.is_some(),
         );
         {
             let mut _p_bdrain = crate::perf_profile::PhaseGuard::start("build_run_until_idle");
@@ -3311,11 +3170,12 @@ impl Page {
                 && !_build_watcher
                     .as_ref()
                     .is_some_and(V8DeadlineWatcher::was_fired)
-                && let Err(e) = event_loop.run_until_idle(build_drain).await
+                && let wait = init_cfg.wait.as_ref()
+                && let Err(e) =
+                    crate::page_spa::come_to_rest(&mut event_loop, build_drain, wait).await
             {
                 tracing::warn!(error = %e, "Event loop error during run");
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
+                event_loop.note_failure(url, &e);
             }
         }
         mark!("build-phase run_until_idle");
@@ -3357,16 +3217,18 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, url)
         };
         _p_iframes.set_detail_with(|| format!("iframes={}", iframes.len()));
         for info in &iframes {
             if explicit_budget.is_some_and(|b| b.is_exhausted()) {
                 break;
             }
+            let limit = explicit_budget.map_or(DEFAULT_EVAL_TIMEOUT, |b| b.remaining());
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client).await
-                {
+                let child =
+                    iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client, limit);
+                match child.await {
                     Ok(child) => children.push(child),
                     Err(e) => tracing::warn!(error = %e, "iframe srcdoc error"),
                 }
@@ -3378,6 +3240,7 @@ impl Page {
                             &full_src,
                             client,
                             Some(profile),
+                            limit,
                         ));
                         let iframe_res = if let Some(b) = explicit_budget {
                             b.run_http("iframe fetch", iframe_fut).await
@@ -3398,6 +3261,7 @@ impl Page {
                         "<!DOCTYPE html><html><body></body></html>",
                         profile,
                         client,
+                        limit,
                     )
                     .await
                     {
@@ -3408,8 +3272,8 @@ impl Page {
             }
         }
 
-        // Stop & join the build-phase watcher BEFORE checking `fired` and
-        // cancelling termination so no race window remains.
+        // Stop the build-phase watcher BEFORE checking `fired` and cancelling
+        // termination so no race window remains.
         if _build_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
             event_loop.runtime_mut().set_js_terminated(true);
         }

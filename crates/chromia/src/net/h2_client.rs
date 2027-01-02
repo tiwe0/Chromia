@@ -13,6 +13,7 @@
 
 use crate::stealth::{DeviceClass, StealthProfile};
 use bytes::Bytes;
+use http2::RecvStream;
 use http2::client::{Builder, Connection, SendRequest};
 use http2::frame::{PseudoId, PseudoOrder, SettingId, SettingsOrder, StreamDependency, StreamId};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -311,13 +312,49 @@ async fn send_method_streaming<F>(
 where
     F: FnMut(H2StreamEvent<'_>),
 {
+    let is_head = method == http::Method::HEAD;
+    let response = open(sender, method, uri, headers, body).await?;
+    let (parts, mut resp_body) = response.into_parts();
+    on_event(H2StreamEvent::Headers(&parts));
+    if is_head {
+        return Ok((parts, Vec::new()));
+    }
+
+    let mut data = Vec::new();
+    while let Some(chunk) = next_piece(&mut resp_body).await? {
+        on_event(H2StreamEvent::Chunk(&chunk));
+        data.extend_from_slice(&chunk);
+    }
+
+    Ok((parts, data))
+}
+
+/// The next piece of a body, or `None` at its end.
+pub(super) async fn next_piece(body: &mut RecvStream) -> Result<Option<Bytes>, NetError> {
+    while let Some(piece) = body.data().await {
+        let piece = piece.map_err(|e| NetError::Http(format!("body read error: {e}")))?;
+        let _ = body.flow_control().release_capacity(piece.len());
+        if !piece.is_empty() {
+            return Ok(Some(piece));
+        }
+    }
+    Ok(None)
+}
+
+/// Send a request, and return as soon as the head of its answer is there.
+pub(super) async fn open(
+    sender: &mut SendRequest<Bytes>,
+    method: http::Method,
+    uri: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Result<http::Response<RecvStream>, NetError> {
     let mut ready_sender = sender
         .clone()
         .ready()
         .await
         .map_err(|e| NetError::Http(format!("HTTP/2 not ready: {e}")))?;
 
-    let is_head = method == http::Method::HEAD;
     // In HTTP/2, :authority is derived from the URI automatically.
     // Do NOT add an explicit `host` header — some servers (nginx) reject it.
     let mut request = http::Request::builder().method(method).uri(uri);
@@ -329,7 +366,8 @@ where
         request = request.header("content-length", b.len().to_string());
     }
     for (name, value) in headers {
-        request = request.header(name.as_str(), value.as_str());
+        // As bytes, for cookies and the identifiers of events may be any text.
+        request = request.header(name.as_str(), value.as_bytes());
     }
 
     let request = request
@@ -346,27 +384,9 @@ where
             .map_err(|e| NetError::Http(format!("failed to send body: {e}")))?;
     }
 
-    let response = response
+    response
         .await
-        .map_err(|e| NetError::Http(format!("HTTP/2 response error: {e}")))?;
-
-    let (parts, mut resp_body) = response.into_parts();
-    on_event(H2StreamEvent::Headers(&parts));
-    if is_head {
-        return Ok((parts, Vec::new()));
-    }
-
-    let mut data = Vec::new();
-    while let Some(chunk) = resp_body.data().await {
-        let chunk = chunk.map_err(|e| NetError::Http(format!("body read error: {e}")))?;
-        let _ = resp_body.flow_control().release_capacity(chunk.len());
-        if !chunk.is_empty() {
-            on_event(H2StreamEvent::Chunk(&chunk));
-            data.extend_from_slice(&chunk);
-        }
-    }
-
-    Ok((parts, data))
+        .map_err(|e| NetError::Http(format!("HTTP/2 response error: {e}")))
 }
 
 #[cfg(test)]

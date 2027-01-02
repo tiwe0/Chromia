@@ -11,17 +11,15 @@ use chrono::Utc;
 use tokio::sync::mpsc;
 
 use crate::host::manager::coordinator::InstanceCoordinator;
-use crate::host::manager::tab_handle::{
-    ShutdownChannel, TabHandle, TabMetaSnapshot, validate_spa_wait_options,
-};
+use crate::host::manager::tab_handle::{ShutdownChannel, TabHandle, TabMetaSnapshot};
 use crate::host::manager::tab_worker::tab_thread_loop;
-use crate::host::manager::types::{CreateTabRequest, InstanceInfo, TabInfo, V8_THREAD_STACK_SIZE};
-use crate::host::{HostError, PageSnapshot};
+use crate::host::manager::types::{CreateTabRequest, InstanceInfo, NavigateOptions, TabInfo};
+use crate::host::thread::PageThread;
+use crate::host::{Contents, HostError, PageSnapshot};
 use crate::net::HttpClient;
 use crate::net::geo_probe::GeoInfo;
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
-use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::PersistedState;
 use crate::stealth::StealthProfile;
 use crate::tab_context::{SharedBrowserContext, TabContextBinding, TabId, TabInbox};
@@ -129,21 +127,18 @@ impl InstanceInner {
         let thread_meta = Arc::clone(&meta);
         let thread_shutdown = Arc::clone(&shutdown);
 
-        let thread = std::thread::Builder::new()
-            .name(thread_name)
-            .stack_size(V8_THREAD_STACK_SIZE)
-            .spawn(move || {
-                tab_thread_loop(
-                    profile,
-                    client,
-                    binding,
-                    thread_inbox,
-                    thread_meta,
-                    thread_shutdown,
-                    rx,
-                );
-            })
-            .map_err(|e| HostError::Engine(format!("failed to spawn tab thread: {e}")))?;
+        let thread = PageThread::spawn(thread_name, move || {
+            tab_thread_loop(
+                profile,
+                client,
+                binding,
+                thread_inbox,
+                thread_meta,
+                thread_shutdown,
+                rx,
+            );
+        })
+        .map_err(|e| HostError::Engine(format!("failed to spawn tab thread: {e}")))?;
 
         Ok(Arc::new(TabHandle {
             tab_id,
@@ -381,19 +376,13 @@ impl InstanceHandle {
         if self.inner.shutting_down.load(Ordering::SeqCst) {
             return Err(HostError::Disconnected);
         }
-        if req.timeout == Some(Duration::ZERO) {
-            return Err(HostError::InvalidConfig(
-                "navigation timeout must be greater than zero".into(),
-            ));
-        }
-        if req.max_iterations == Some(0) {
-            return Err(HostError::InvalidConfig(
-                "max_iterations must be at least 1".into(),
-            ));
-        }
-        if let Some(ref opts) = req.wait {
-            validate_spa_wait_options(opts)?;
-        }
+        let options = NavigateOptions {
+            max_iterations: req.max_iterations.unwrap_or(3),
+            timeout: req.timeout,
+            wait: req.wait,
+            contents: Contents::NONE,
+        };
+        options.validate()?;
 
         let name_str = req.name.as_deref().unwrap_or("").trim().to_string();
         let initial_url = req.url.as_deref().unwrap_or("").trim().to_string();
@@ -438,13 +427,7 @@ impl InstanceHandle {
             let nav_res = if initial_url.eq_ignore_ascii_case("about:blank") {
                 tab.load_blank("about:blank").await
             } else {
-                tab.navigate_with_options(
-                    &initial_url,
-                    req.max_iterations.unwrap_or(3),
-                    req.timeout,
-                    req.wait,
-                )
-                .await
+                tab.navigate_with_options(&initial_url, options).await
             };
             cancel_guard.disarm();
             if let Err(err) = nav_res {
@@ -536,7 +519,7 @@ impl InstanceHandle {
         url: &str,
         max_iter: u8,
     ) -> Result<PageSnapshot, HostError> {
-        self.tab_navigate_with_options(tab_id, url, max_iter, None, None)
+        self.tab_navigate_with_timeout(tab_id, url, max_iter, None)
             .await
     }
 
@@ -548,21 +531,23 @@ impl InstanceHandle {
         max_iter: u8,
         timeout: Option<Duration>,
     ) -> Result<PageSnapshot, HostError> {
-        self.tab_navigate_with_options(tab_id, url, max_iter, timeout, None)
-            .await
+        let options = NavigateOptions {
+            max_iterations: max_iter,
+            timeout,
+            ..Default::default()
+        };
+        self.tab_navigate_with_options(tab_id, url, options).await
     }
 
-    /// Navigate `tab_id` to `url` with optional `timeout` and [`SpaWaitOptions`].
+    /// Navigate `tab_id` to `url`.
     pub async fn tab_navigate_with_options(
         &self,
         tab_id: &str,
         url: &str,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
     ) -> Result<PageSnapshot, HostError> {
         self.require_tab(tab_id)?
-            .navigate_with_options(url, max_iter, timeout, wait)
+            .navigate_with_options(url, options)
             .await
     }
 
@@ -632,31 +617,24 @@ impl InstanceHandle {
         max_iter: u8,
         timeout: Option<Duration>,
     ) -> Result<PageSnapshot, HostError> {
-        self.navigate_with_options(url, max_iter, timeout, None)
-            .await
+        let options = NavigateOptions {
+            max_iterations: max_iter,
+            timeout,
+            ..Default::default()
+        };
+        self.navigate_with_options(url, options).await
     }
 
-    /// Navigate this instance's active tab to `url` with optional `timeout`
-    /// and [`SpaWaitOptions`]. Automatically creates a fresh active tab if all
-    /// prior tabs were closed.
+    /// Navigate this instance's active tab to `url`. Automatically creates a
+    /// fresh active tab if all prior tabs were closed.
     pub async fn navigate_with_options(
         &self,
         url: &str,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
     ) -> Result<PageSnapshot, HostError> {
-        if timeout == Some(Duration::ZERO) {
-            return Err(HostError::InvalidConfig(
-                "navigation timeout must be greater than zero".into(),
-            ));
-        }
-        if let Some(ref opts) = wait {
-            validate_spa_wait_options(opts)?;
-        }
+        options.validate()?;
         let tab = self.ensure_active_tab().await?;
-        tab.navigate_with_options(url, max_iter, timeout, wait)
-            .await
+        tab.navigate_with_options(url, options).await
     }
 
     /// Evaluate JavaScript against the instance's active tab.

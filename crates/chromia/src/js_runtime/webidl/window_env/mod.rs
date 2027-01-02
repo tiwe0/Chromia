@@ -22,6 +22,7 @@ mod window_chrome;
 mod window_props;
 mod window_proxy;
 
+use crate::js_runtime::deliveries;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, define_on_global, delete_private, get_private, get_prop,
@@ -38,6 +39,7 @@ pub use window_apis::new_event_counts;
 pub(crate) const PRIV_WIN_TOP: &str = "__chromia_win_top__";
 pub(crate) const PRIV_WIN_PARENT: &str = "__chromia_win_parent__";
 pub(crate) const PRIV_WIN_FRAME_ELEMENT: &str = "__chromia_win_frame_el__";
+const PRIV_WIN_CLOSED: &str = "__chromia_win_closed__";
 const PRIV_WIN_SCROLL_X: &str = "__chromia_win_scroll_x__";
 const PRIV_WIN_SCROLL_Y: &str = "__chromia_win_scroll_y__";
 const PRIV_WIN_NAME: &str = "__chromia_win_name__";
@@ -111,8 +113,24 @@ pub(super) fn read_profile_f64(
         .unwrap_or(default)
 }
 
-pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::Window).is_none()
+/// Take note that `scope` is in the window of a frame that has left the page.
+/// Its workers and connections end.
+pub(crate) fn close(scope: &mut v8::PinScope) {
+    deliveries::end_those_of(scope);
+    let window = scope.get_current_context().global(scope);
+    let closed = v8::Boolean::new(scope, true);
+    set_private(scope, window, PRIV_WIN_CLOSED, closed.into());
+}
+
+/// Whether `scope` is in a window that was [closed](close).
+pub(crate) fn is_closed(scope: &mut v8::PinScope) -> bool {
+    let window = scope.get_current_context().global(scope);
+    get_private(scope, window, PRIV_WIN_CLOSED).is_some_and(|closed| closed.is_true())
+}
+
+/// Whether the isolate runs a worker instead of a page, which has a `Location`.
+pub(crate) fn is_worker_realm(scope: &v8::PinScope) -> bool {
+    !WebIdlStore::is_registered(scope, InterfaceId::Location)
 }
 
 pub(super) fn define_global_fn(
@@ -371,51 +389,6 @@ fn window_env_context_hook(scope: &mut v8::PinScope) {
     apply_secure_context(scope, flags.is_secure);
 }
 
-/// Install ONLY the core Wave 9 Slice A interfaces (`Window`, `Screen`,
-/// `ScreenOrientation`, `VisualViewport`, `BarProp`, `External`) and context
-/// globals/accessors when `LazyGroup::WindowExtras` defers the 20 auxiliary
-/// Window API templates (`Notification`, `PaymentRequest*`, `Trusted*`,
-/// `Scheduler`, `ReportingObserver`, `Pressure*`, `IdleDetector`,
-/// `DocumentPictureInPicture`, `InputDeviceCapabilities`, `EventCounts`,
-/// `EyeDropper`, `ViewTransition`).
-pub(crate) fn install_core_only(scope: &mut v8::PinScope, is_worker: bool) {
-    if !is_worker {
-        install_window_interface(scope);
-        screen_viewport::install_templates(scope);
-        crate::js_runtime::webidl::register_cross_tab_window_msg_handler(
-            scope,
-            window_proxy::deliver_cross_tab_window_message,
-        );
-    }
-
-    window_env_context_hook(scope);
-    WebIdlStore::register_context_hook(scope, window_env_context_hook);
-}
-
-/// Materialize the deferred Wave 9 Slice A auxiliary templates on demand.
-pub(crate) fn install_extras_templates(scope: &mut v8::PinScope, is_worker: bool) {
-    apis::install_shared_templates(scope);
-    trusted_types::install_templates(scope);
-    notifications::install_templates(scope, is_worker);
-    if !is_worker {
-        window_apis::install_templates(scope);
-        payments::install_templates(scope);
-    }
-}
-
-/// Apply iOS `PaymentRequest.prototype.hasEnrolledInstrument` pruning once
-/// `WindowExtras` templates exist in the current context.
-pub(crate) fn apply_ios_payment_request_pruning(scope: &mut v8::PinScope) {
-    let flags = read_stealth_flags(scope);
-    if flags.is_ios
-        && flags.is_secure
-        && let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::PaymentRequest)
-        && let Some(k) = v8_str(scope, "hasEnrolledInstrument")
-    {
-        let _ = proto.delete(scope, k.into());
-    }
-}
-
 /// Install Wave 9 Slice A interfaces (`425..=453`) & globals into the current realm.
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     apis::install_shared_templates(scope);
@@ -442,23 +415,17 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     let is_worker = is_worker_realm(scope);
     let flags = read_stealth_flags(scope);
     let global = scope.get_current_context().global(scope);
-    let extras_lazy = crate::js_runtime::webidl::lazy::is_group_managed(
-        scope,
-        crate::js_runtime::webidl::lazy::LazyGroup::WindowExtras,
-    );
 
-    if !extras_lazy {
-        for id in [
-            InterfaceId::PressureObserver,
-            InterfaceId::PressureRecord,
-            InterfaceId::IdleDetector,
-        ] {
-            let expose = is_secure && !(id == InterfaceId::IdleDetector && flags.is_ios);
-            if expose {
-                let _ = install_template_on_global(scope, id);
-            } else if let Some(k) = v8_str(scope, id.name()) {
-                let _ = global.delete(scope, k.into());
-            }
+    for id in [
+        InterfaceId::PressureObserver,
+        InterfaceId::PressureRecord,
+        InterfaceId::IdleDetector,
+    ] {
+        let expose = is_secure && !(id == InterfaceId::IdleDetector && flags.is_ios);
+        if expose {
+            let _ = install_template_on_global(scope, id);
+        } else if let Some(k) = v8_str(scope, id.name()) {
+            let _ = global.delete(scope, k.into());
         }
     }
 
@@ -467,28 +434,24 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
         return;
     }
 
-    if !extras_lazy {
-        for id in [
-            InterfaceId::DocumentPictureInPicture,
-            InterfaceId::EyeDropper,
-            InterfaceId::PaymentRequest,
-            InterfaceId::PaymentResponse,
-            InterfaceId::PaymentRequestUpdateEvent,
-            InterfaceId::PaymentMethodChangeEvent,
-        ] {
-            let expose = is_secure && !(id == InterfaceId::EyeDropper && flags.is_ios);
-            if expose {
-                let _ = install_template_on_global(scope, id);
-            } else if let Some(k) = v8_str(scope, id.name()) {
-                let _ = global.delete(scope, k.into());
-            }
+    for id in [
+        InterfaceId::DocumentPictureInPicture,
+        InterfaceId::EyeDropper,
+        InterfaceId::PaymentRequest,
+        InterfaceId::PaymentResponse,
+        InterfaceId::PaymentRequestUpdateEvent,
+        InterfaceId::PaymentMethodChangeEvent,
+    ] {
+        let expose = is_secure && !(id == InterfaceId::EyeDropper && flags.is_ios);
+        if expose {
+            let _ = install_template_on_global(scope, id);
+        } else if let Some(k) = v8_str(scope, id.name()) {
+            let _ = global.delete(scope, k.into());
         }
     }
     if is_secure {
         window_apis::install_doc_pip_singleton(scope);
         if flags.is_ios
-            && (!extras_lazy
-                || WebIdlStore::get_template(scope, InterfaceId::PaymentRequest).is_some())
             && let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::PaymentRequest)
             && let Some(k) = v8_str(scope, "hasEnrolledInstrument")
         {
@@ -514,9 +477,6 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     screen_viewport::reset_for_reuse(scope);
     window_proxy::reset_for_reuse(scope);
     window_chrome::reset_for_reuse(scope);
-
-    let flags = read_stealth_flags(scope);
-    apply_secure_context(scope, flags.is_secure);
 
     if !is_worker_realm(scope)
         && let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::Window)

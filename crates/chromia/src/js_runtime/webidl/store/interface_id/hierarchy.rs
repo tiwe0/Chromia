@@ -4,6 +4,15 @@
 use super::InterfaceId;
 
 impl InterfaceId {
+    /// Whether a custom element may extend the interface, so that its
+    /// constructor is there for `super()` (`[HTMLConstructor]`).
+    pub const fn has_html_constructor(self) -> bool {
+        matches!(
+            self.parent(),
+            Some(Self::HtmlElement | Self::HtmlMediaElement)
+        ) && !matches!(self, Self::HtmlMediaElement | Self::HtmlUnknownElement)
+    }
+
     /// Direct parent WebIDL interface, if any, within the Waves 1–9 hierarchy.
     pub const fn parent(self) -> Option<Self> {
         match self {
@@ -317,6 +326,7 @@ impl InterfaceId {
             | Self::WebGlTransformFeedback
             | Self::WebGlVertexArrayObject => Some(Self::WebGlObject),
             Self::InputDeviceInfo => Some(Self::MediaDeviceInfo),
+            Self::DocumentTimeline => Some(Self::AnimationTimeline),
             Self::RtcError | Self::GpuPipelineError => Some(Self::DomException),
             Self::GpuValidationError | Self::GpuOutOfMemoryError | Self::GpuInternalError => {
                 Some(Self::GpuError)
@@ -346,6 +356,7 @@ impl InterfaceId {
                 | 496..=500
                 | 502
                 | 507..=508
+                | 511..=515
         ) || matches!(
             self,
             Self::History

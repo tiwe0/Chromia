@@ -9,11 +9,11 @@ use super::super::arena_ops::{get_attr, has_attr, query_selector_in_root, with_d
 use super::super::wrapper::{get_cached_wrapper, try_node_id, wrap_node};
 use super::{
     PRIV_IFRAME_ANCHOR, PRIV_IFRAME_CD, PRIV_IFRAME_IS_XO, PRIV_IFRAME_LOADED_SRC,
-    extract_http_origin, get_iframe_content_window_with_html, owner_window_of, read_iframe_raw_src,
-    read_parent_location_href,
+    get_iframe_content_window_with_html, owner_window_of,
 };
-use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{get_private, get_prop, to_rust_string};
+use crate::dom::{Dom, NodeId};
+use crate::js_runtime::webidl::builder::get_private;
+use crate::js_runtime::webidl::navigation;
 use deno_core::v8;
 
 /// Origin classification and resolved URL for an `<iframe>` element.
@@ -41,62 +41,43 @@ impl FrameSrcClass {
     }
 }
 
-/// Classify an `<iframe>` element node by origin relative to its owning Window.
+/// What the frame `iframe_node_id` shows, seen from the window that it is in.
 pub(crate) fn classify_iframe_node(
     scope: &mut v8::PinScope,
     iframe_node_id: u32,
 ) -> Option<FrameSrcClass> {
     let iframe_el = wrap_node(scope, iframe_node_id)?;
-    let parent_win = owner_window_of(scope, iframe_el);
-    let has_srcdoc =
-        with_dom(scope, |dom| has_attr(dom, iframe_node_id, "srcdoc")).unwrap_or(false);
-    if has_srcdoc {
-        return Some(FrameSrcClass::SameOriginInline {
-            url: "about:srcdoc".to_string(),
-        });
-    }
+    let window = owner_window_of(scope, iframe_el);
+    navigation::in_window(scope, window, |scope| classify(scope, iframe_node_id))
+}
 
-    let raw = read_iframe_raw_src(scope, iframe_el);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some(FrameSrcClass::SameOriginInline {
-            url: "about:blank".to_string(),
-        });
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "about:blank" || lower == "about:srcdoc" || lower.starts_with("javascript:") {
-        let url = if lower == "about:srcdoc" {
-            "about:srcdoc".to_string()
-        } else {
-            "about:blank".to_string()
-        };
-        return Some(FrameSrcClass::SameOriginInline { url });
-    }
-
-    let parent_href = read_parent_location_href(scope, parent_win);
-    let parent_origin = extract_http_origin(&parent_href);
-    let resolved = if trimmed.contains(':')
-        && trimmed.split(':').next().is_some_and(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        }) {
-        trimmed.to_string()
-    } else if let Ok(base) = url::Url::parse(&parent_href) {
-        base.join(trimmed)
-            .map(String::from)
-            .unwrap_or_else(|_| trimmed.to_string())
-    } else {
-        trimmed.to_string()
+fn classify(scope: &mut v8::PinScope, iframe: u32) -> FrameSrcClass {
+    let inline = |url: &str| FrameSrcClass::SameOriginInline {
+        url: url.to_string(),
     };
-
-    let src_origin = extract_http_origin(&resolved);
-    if src_origin != "null" && src_origin == parent_origin {
-        Some(FrameSrcClass::SameOriginUrl(resolved))
-    } else {
-        Some(FrameSrcClass::CrossOrigin {
-            resolved_url: resolved,
-        })
+    let attributes = |dom: &Dom| {
+        (
+            has_attr(dom, iframe, "srcdoc"),
+            get_attr(dom, iframe, "src"),
+        )
+    };
+    let (has_srcdoc, src) = with_dom(scope, attributes).unwrap_or_default();
+    if has_srcdoc {
+        return inline("about:srcdoc");
+    }
+    let src = src.filter(|src| !src.trim().is_empty());
+    let Some(url) = src.and_then(|src| navigation::resolve_url(scope, &src)) else {
+        return inline("about:blank");
+    };
+    match url.scheme() {
+        "about" if url.path() == "srcdoc" => inline("about:srcdoc"),
+        "about" | "javascript" => inline("about:blank"),
+        "http" | "https" if url.origin() == navigation::origin(scope) => {
+            FrameSrcClass::SameOriginUrl(url.into())
+        }
+        _ => FrameSrcClass::CrossOrigin {
+            resolved_url: url.into(),
+        },
     }
 }
 
@@ -191,18 +172,6 @@ pub(crate) fn with_same_origin_chain<R>(
     }
 }
 
-/// Read the current context's `location.href` safely without throwing.
-pub(crate) fn read_live_href(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    get_prop(tc, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "href"))
-        .and_then(|v| to_rust_string(tc, v))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "about:blank".to_string())
-}
-
 /// Query CSS `selector` inside document `doc_id` (`NodeId::DOCUMENT` or a
 /// same-origin iframe document). Returns `Ok(Some(node_id))` when the matched
 /// element is an `<iframe>`, `Ok(None)` when unmatched or not an `<iframe>`,
@@ -212,10 +181,8 @@ pub(crate) fn query_iframe_in_doc(
     doc_id: u32,
     selector: &str,
 ) -> Result<Option<u32>, String> {
-    let res = with_dom(scope, |dom| {
-        query_selector_in_root(dom, doc_id, selector, true)
-    })
-    .ok_or_else(|| "DOM unavailable".to_string())?;
+    let res = query_selector_in_root(scope, doc_id, selector, true)
+        .ok_or_else(|| "DOM unavailable".to_string())?;
     let matched = res.map_err(|e| format!("invalid CSS selector '{selector}': {e}"))?;
     let Some(nid) = matched.into_iter().next() else {
         return Ok(None);

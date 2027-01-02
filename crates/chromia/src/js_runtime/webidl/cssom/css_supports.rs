@@ -6,6 +6,7 @@
 use super::blink_props::is_blink_computed_property;
 use super::css_props::is_known_css_property;
 use super::css_supports_values::validate_property_value;
+use crate::css_parser::MAX_NESTING;
 
 /// W3C CSSOM §2.1 `serialize an identifier` (`CSS.escape(ident)`).
 pub(super) fn css_escape_ident(input: &str) -> String {
@@ -361,11 +362,17 @@ fn split_top_level_declaration(s: &str) -> Option<(&str, &str)> {
 struct SupportsParser<'a> {
     src: &'a str,
     pos: usize,
+    /// How many brackets lie around `src`.
+    nesting: usize,
 }
 
 impl<'a> SupportsParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+        Self {
+            src,
+            pos: 0,
+            nesting: 0,
+        }
     }
 
     fn rest(&self) -> &'a str {
@@ -405,6 +412,7 @@ impl<'a> SupportsParser<'a> {
         }
     }
 
+    /// What the brackets here hold. The end of the text closes them too.
     fn consume_paren_group(&mut self) -> Option<&'a str> {
         self.skip_ws();
         if !self.rest().starts_with('(') {
@@ -443,7 +451,8 @@ impl<'a> SupportsParser<'a> {
                 _ => {}
             }
         }
-        None
+        self.pos = self.src.len();
+        Some(&self.src[start..])
     }
 
     fn parse_condition(&mut self) -> Option<bool> {
@@ -483,10 +492,11 @@ impl<'a> SupportsParser<'a> {
         let rest = self.rest();
         if rest.starts_with('(') {
             let inner = self.consume_paren_group()?.trim();
-            if inner.is_empty() {
+            if inner.is_empty() || self.nesting == MAX_NESTING {
                 return Some(false);
             }
             let mut sub = SupportsParser::new(inner);
+            sub.nesting = self.nesting + 1;
             if let Some(cond) = sub.parse_condition() {
                 sub.skip_ws();
                 if sub.is_eof() {
@@ -542,44 +552,22 @@ impl<'a> SupportsParser<'a> {
 }
 
 fn eval_supports_selector(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() || !has_balanced_css_tokens(s, false) {
-        return false;
-    }
-    if s.contains(":::")
-        || s.contains('{')
-        || s.contains('}')
-        || s.contains(';')
-        || s.contains('!')
-        || s.contains('@')
-        || s.ends_with(['>', '+', '~', ','])
-    {
-        return false;
-    }
-    // Reject top-level commas (`selector()` accepts a single complex selector).
-    let mut depth = 0u32;
-    let mut quote: Option<char> = None;
-    for ch in s.chars() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return false,
-            _ => {}
-        }
-    }
-    matches!(crate::css_selectors::parse_selector_list(s), Ok(list) if list.len() == 1)
+    has_balanced_css_tokens(raw, false) && crate::css_selectors::is_supported(raw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditions_without_end_take_no_stack() {
+        for level in ["(", "not (", "selector(:not(", "(selector("] {
+            let open = level.repeat(100_000);
+            let too_many = ")".repeat(200_001);
+            eval_css_supports_condition(&open);
+            assert!(!eval_css_supports_condition(&format!("{open}a{too_many}")));
+        }
+    }
 
     #[test]
     fn css_escape_matches_w3c_cssom() {

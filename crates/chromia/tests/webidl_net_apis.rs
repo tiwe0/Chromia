@@ -1,7 +1,7 @@
 //! Comprehensive integration tests for Wave 6 native V8 Network APIs
 //! (`webidl::net_apis`):
 //! - `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`, `XMLHttpRequest`
-//!   (async HTTP, sync `op_net_xhr_sync`, `data:`, `blob:`, all `responseType`
+//!   (async and sync HTTP, `data:`, `blob:`, all `responseType`
 //!   modes, headers, `abort`, `timeout`, Window-only `responseXML`, writable
 //!   `open`/`send`)
 //! - `WebSocket` (real local `tokio-tungstenite` echo server, URL/protocol/
@@ -13,9 +13,7 @@
 //! - Child iframe realms & 100-graph cyclic GC reclamation (`WebIdlStore::live_count`).
 
 use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension, set_fetch_client};
-use chromia::js_runtime::extensions::sse_ext::{SseState, sse_extension};
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
-use chromia::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
+use chromia::js_runtime::extensions::websocket_ext::websocket_extension;
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::native_fns::create_child_realm;
@@ -40,10 +38,8 @@ fn eval_str(rt: &mut JsRuntime, code: &str) -> String {
 fn fresh_net_runtime(is_worker: bool) -> JsRuntime {
     let mut rt = JsRuntime::new(RuntimeOptions {
         extensions: vec![
-            timer_extension::init(),
             fetch_extension::init(),
             websocket_extension::init(),
-            sse_extension::init(),
             worker_extension::init(),
         ],
         ..Default::default()
@@ -53,10 +49,7 @@ fn fresh_net_runtime(is_worker: bool) -> JsRuntime {
     {
         let op_state = rt.op_state();
         let mut st = op_state.borrow_mut();
-        st.put(TimerState::new());
         st.put(FetchState::new(Some(client)));
-        st.put(WebSocketState::new());
-        st.put(SseState::new());
         st.put(InternalPageState::default());
     }
     {
@@ -217,7 +210,11 @@ async fn spawn_ws_echo_server() -> String {
                                 break;
                             }
                         }
-                        Message::Close(_) => break,
+                        Message::Close(_) => {
+                            // Sends the answer, without which the end is not clean.
+                            let _ = ws.flush().await;
+                            break;
+                        }
                         _ => {}
                     }
                 }
@@ -406,7 +403,7 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
             }};
             xb.send();
 
-            // Abort while in-flight on /very-slow (10s) must unref op_fetch so event loop settles fast
+            // Abort while in-flight on /very-slow (10s) must end the request so event loop settles fast
             const xab = new XMLHttpRequest();
             let aborted = false, loadended = false;
             xab.onabort = () => {{ aborted = true; }};
@@ -433,14 +430,14 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
             globalThis.__r.retryRsAfterAbort = xre.readyState;
             globalThis.__r.retryLoadEndSync = retryLoadEndFromAbort;
 
-            // Cross-origin Set-Cookie must NOT leak into current page's InternalPageState.js_cookies
-            globalThis.location = {{ href: 'http://app.example/page', origin: 'http://app.example' }};
+            // Cross-origin Set-Cookie (this page is about:blank) must NOT leak into
+            // current page's InternalPageState.js_cookies
             const xck = new XMLHttpRequest();
             xck.open('GET', '{base}/set-cookie', true);
             xck.onload = () => {{ globalThis.__r.crossCk = !('__jsCookies' in globalThis); }};
             xck.send();
 
-            // Async blob: URL fast path via op_blob_fetch_bytes
+            // Async blob: URL
             const blobUrl = URL.createObjectURL(new Blob(['blob-xhr-ok'], {{ type: 'text/plain' }}));
             const xbl = new XMLHttpRequest();
             xbl.open('GET', blobUrl, true);
@@ -718,7 +715,7 @@ async fn child_realm_post_delete_deno_and_cyclic_gc_reclamation() {
             const cx = new cw.XMLHttpRequest();
             if (!(cx instanceof cw.XMLHttpRequest) || (cx instanceof globalThis.XMLHttpRequest))
                 return 'child_xhr_inst';
-            // Verify child realm inherited captured op_fetch (via data: URL XHR)
+            // Verify requests of the child realm (via data: URL XHR)
             globalThis.__childXhrData = null;
             cx.open('GET', 'data:text/plain,child-ok', true);
             cx.onload = () => { globalThis.__childXhrData = cx.responseText; };

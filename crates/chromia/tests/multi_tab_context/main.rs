@@ -10,9 +10,13 @@
 //!    `noopener`, and `max_tabs` enforcement inside JS `window.open()`.
 //! 4. Unified multi-tab persistence (`export_state`, `import_state`,
 //!    `save_state`, `destroy_instance(..., true)`, and `FsProfileStore` reload).
+//! 5. Tabs that load modules while commands arrive.
 
+#[path = "../common/mod.rs"]
+mod common;
 mod lifecycle_storage;
 mod messaging_persistence;
+mod side_by_side;
 
 use std::sync::Arc;
 use std::time::Duration;

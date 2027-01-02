@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chromia::host::{
-    ApiHeaderMode, InputFilePayload, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES, MouseButton,
-    ResourceType, SpaWaitOptions, UrlPattern, WsDirectionFilter,
+    ApiHeaderMode, Contents, InputFilePayload, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES,
+    MouseButton, NavigateOptions, ResourceType, SpaWaitOptions, UrlPattern, WsDirectionFilter,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -172,6 +172,25 @@ pub(crate) fn build_spa_wait(
         wait_for_function,
         wait_for_network_idle_ms,
         network_idle_max_inflight,
+    })
+}
+
+/// Construct [`NavigateOptions`] from the keyword arguments of `navigate()`.
+pub(crate) fn build_navigate_options(
+    max_iterations: u8,
+    timeout_ms: Option<u64>,
+    wait: Option<SpaWaitOptions>,
+    include_html: bool,
+    include_text: bool,
+) -> PyResult<NavigateOptions> {
+    Ok(NavigateOptions {
+        max_iterations,
+        timeout: parse_timeout_ms(timeout_ms, "navigation")?,
+        wait,
+        contents: Contents {
+            html: include_html,
+            text: include_text,
+        },
     })
 }
 

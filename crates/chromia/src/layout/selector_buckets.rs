@@ -44,12 +44,11 @@ pub(crate) fn classify_selector(selector: &Selector) -> SubjectClassification {
             SimpleSelector::Type(tag) => {
                 return SubjectClassification::Trivial(BucketKey::Tag(tag.to_ascii_lowercase()));
             }
-            SimpleSelector::Attribute {
-                name,
-                operator: None,
-                ..
-            } => {
-                return SubjectClassification::Trivial(BucketKey::Attr(name.to_ascii_lowercase()));
+            SimpleSelector::Attribute(attribute)
+                if attribute.value.is_none() && !attribute.any_namespace =>
+            {
+                let name = attribute.name.to_ascii_lowercase();
+                return SubjectClassification::Trivial(BucketKey::Attr(name));
             }
             SimpleSelector::PseudoClass(PseudoClass::Root) => {
                 return SubjectClassification::RootOnly;
@@ -171,8 +170,8 @@ fn extract_compound_keys(components: &[Component], depth: usize) -> CompoundKeys
             Component::Simple(SimpleSelector::Class(cls)) if class_key.is_none() => {
                 class_key = Some(cls.clone());
             }
-            Component::Simple(SimpleSelector::Attribute { name, .. }) if attr_key.is_none() => {
-                attr_key = Some(name.to_ascii_lowercase());
+            Component::Simple(SimpleSelector::Attribute(attribute)) if attr_key.is_none() => {
+                attr_key = Some(attribute.name.to_ascii_lowercase());
             }
             Component::Simple(SimpleSelector::Type(tag)) if tag_key.is_none() => {
                 tag_key = Some(tag.to_ascii_lowercase());

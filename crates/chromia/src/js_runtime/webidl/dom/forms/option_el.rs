@@ -6,7 +6,6 @@ use super::state::{
     is_option_selected, option_text_in_dom, option_value_in_dom, owning_select_of,
     select_selected_index, set_option_selected,
 };
-use crate::dom::NodeId;
 use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, throw_type_error, to_rust_string, v8_str,
@@ -17,6 +16,7 @@ use crate::js_runtime::webidl::dom::arena_ops::{
 use crate::js_runtime::webidl::dom::element_attrs::{
     remove_attribute_internal, set_attribute_internal,
 };
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::wrapper::{
     DomNodeState, cache_wrapper, try_node_id, wrap_node,
 };
@@ -173,7 +173,7 @@ fn opt_set_text<'s>(
     _: v8::ReturnValue,
 ) {
     if let (Some(id), Some(val)) = (try_node_id(s, a.this().into()), to_rust_string(s, a.get(0))) {
-        let _ = with_dom_mut(s, |dom| dom.set_text_content(NodeId::from_raw(id), &val));
+        set_text(s, id, val);
     }
 }
 
@@ -237,10 +237,10 @@ pub(super) fn option_named_ctor<'s>(
             dom.append_child(opt, tn);
         }
         if let Some(v) = value_attr {
-            set_attr(dom, oid, "value", None, v);
+            set_attr(dom, oid, QualName::new("value"), v);
         }
         if default_selected {
-            set_attr(dom, oid, "selected", None, String::new());
+            set_attr(dom, oid, QualName::new("selected"), String::new());
         }
         oid
     }) else {

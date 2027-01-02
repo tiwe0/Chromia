@@ -25,7 +25,7 @@
 //! function it is non-constructable, `.prototype`-less, and source-less:
 //! the class-extends / NoSideEffectsToString leak is structurally gone.
 
-use deno_core::v8;
+use deno_core::{CONTEXT_STATE_SLOT_INDEX, ImportAttributesContext, MODULE_MAP_SLOT_INDEX, v8};
 use std::collections::HashMap;
 
 const PRIV_NATIVE_TAG: &str = "__chromia_native__";
@@ -203,6 +203,57 @@ pub fn get_js_global_symbol<'s>(
     v8::Local::<v8::Symbol>::try_from(res).ok()
 }
 
+/// A context for a frame of the same origin as the page whose context is
+/// entered.
+///
+/// deno_core keeps the state of its event loop in the context. V8 calls it with
+/// the context of the frame for each promise that is rejected there, and it does
+/// not check whether the state is there.
+///
+/// Modules run in the context that they are stored with, which is that of the
+/// page. The frame therefore has none, see [`refuse_import_in_frame`].
+pub(crate) fn new_frame_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Context> {
+    let page = scope.get_current_context();
+    let frame = v8::Context::new(scope, v8::ContextOptions::default());
+    let token = page.get_security_token(scope);
+    frame.set_security_token(token);
+    let state = page.get_aligned_pointer_from_embedder_data(CONTEXT_STATE_SLOT_INDEX);
+    // SAFETY: deno_core has stored the pointer in such a slot itself, so it is
+    // aligned. It frees the state when the runtime is dropped, and no JavaScript
+    // runs in any context of the isolate from then on. Null is aligned too.
+    unsafe {
+        frame.set_aligned_pointer_in_embedder_data(CONTEXT_STATE_SLOT_INDEX, state);
+        frame.set_aligned_pointer_in_embedder_data(MODULE_MAP_SLOT_INDEX, std::ptr::null_mut());
+    }
+    frame
+}
+
+/// Let `import()` fail in a frame made by [`new_frame_context`], the way it does
+/// in Chrome when a module cannot be loaded. deno_core calls this before it
+/// looks for the modules of the context.
+pub(crate) fn refuse_import_in_frame(
+    scope: &mut v8::PinScope,
+    _attributes: &HashMap<String, String>,
+    import: &ImportAttributesContext,
+) {
+    let context = scope.get_current_context();
+    let modules = context.get_aligned_pointer_from_embedder_data(MODULE_MAP_SLOT_INDEX);
+    if !modules.is_null() {
+        return;
+    }
+    let address = url::Url::parse(&import.referrer)
+        .and_then(|base| base.join(&import.specifier))
+        .map_or_else(|_| import.specifier.clone(), String::from);
+    tracing::warn!(%address, "import() is not supported in a frame of the same origin");
+    let message = format!("Failed to fetch dynamically imported module: {address}");
+    if let Some(message) = v8::String::new(scope, &message) {
+        let error = v8::Exception::type_error(scope, message);
+        scope.throw_exception(error);
+    }
+}
+
 /// Create a GENUINE child realm — a second `v8::Context` in the same
 /// isolate, exactly what Chrome does per iframe (the primitive
 /// deno_core itself uses, `jsruntime.rs:2048`). The child
@@ -224,9 +275,7 @@ pub fn create_child_realm(
     // intrinsic set + its own global. (Real Chrome exposes native
     // builtins/prototype-chains/ctor-names per realm — all native here;
     // DOM host shims are a later delegation step.)
-    let ctx = v8::Context::new(scope, v8::ContextOptions::default());
-    let parent_tok = scope.get_current_context().get_security_token(scope);
-    ctx.set_security_token(parent_tok);
+    let ctx = new_frame_context(scope);
     let global = {
         let cscope = &mut v8::ContextScope::new(scope, ctx);
         crate::js_runtime::webidl::install_in_current_context(cscope);

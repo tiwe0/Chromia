@@ -13,18 +13,17 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::shared::{
-    current_generation, get_event_handler, is_worker_isolate, set_event_handler, unref_op_promise,
-};
+use super::shared::{get_event_handler, is_worker_isolate, set_event_handler};
 use super::xhr_methods::{
     xhr_abort, xhr_get_all_response_headers, xhr_get_response, xhr_get_response_header,
     xhr_get_response_text, xhr_get_response_xml, xhr_open, xhr_override_mime_type,
     xhr_set_attribution_reporting, xhr_set_private_token, xhr_set_request_header,
 };
 use super::xhr_send::xhr_send;
+use crate::js_runtime::deliveries::Delivery;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
-    throw_dom_exception, to_rust_string, v8_str,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -48,25 +47,10 @@ const PRIV_XHR_ONREADYSTATECHANGE: &str = "__bo_xhr_onreadystatechange__";
 const PRIV_XHR_UPLOAD: &str = "__bo_xhr_upload__";
 pub(super) const PRIV_XHR_CACHED_RESPONSE: &str = "__bo_xhr_cached_response__";
 pub(super) const PRIV_XHR_CACHED_XML: &str = "__bo_xhr_cached_xml__";
-pub(super) const PRIV_XHR_PENDING_PROMISE: &str = "__bo_xhr_pending_promise__";
-
-/// Unref and clear any in-flight `op_fetch` promise stored on `xhr_obj`
-/// (called on `abort()`, `open()` re-init, and `timeout` so aborted/timed-out
-/// requests never pin the event loop).
-pub(super) fn unref_and_clear_pending_promise(
-    scope: &mut v8::PinScope,
-    xhr_obj: v8::Local<v8::Object>,
-) {
-    if let Some(p) = get_private(scope, xhr_obj, PRIV_XHR_PENDING_PROMISE) {
-        delete_private(scope, xhr_obj, PRIV_XHR_PENDING_PROMISE);
-        unref_op_promise(scope, p);
-    }
-}
-
 /// Unit marker stored in `WebIdlStore` for `XMLHttpRequestUpload`.
 struct XhrUploadMarker;
 
-/// Pure-POD state backing every `XMLHttpRequest` instance.
+/// The state of an `XMLHttpRequest`.
 pub(super) struct XhrState {
     pub ready_state: u16,
     pub method: String,
@@ -75,7 +59,8 @@ pub(super) struct XhrState {
     pub send_flag: bool,
     pub aborted: bool,
     pub send_seq: u64,
-    pub generation: u64,
+    /// What brings the answer.
+    pub request: Option<Delivery>,
     pub timeout: u32,
     pub with_credentials: bool,
     pub response_type: String,
@@ -89,7 +74,7 @@ pub(super) struct XhrState {
 }
 
 impl XhrState {
-    fn new(generation: u64) -> Self {
+    fn new() -> Self {
         Self {
             ready_state: XHR_UNSENT,
             method: String::new(),
@@ -98,7 +83,7 @@ impl XhrState {
             send_flag: false,
             aborted: false,
             send_seq: 0,
-            generation,
+            request: None,
             timeout: 0,
             with_credentials: false,
             response_type: String::new(),
@@ -109,6 +94,13 @@ impl XhrState {
             response_url: String::new(),
             resp_headers: Vec::new(),
             raw_bytes: Vec::new(),
+        }
+    }
+
+    /// Nobody wants the answer any more.
+    pub(super) fn give_up(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.end();
         }
     }
 
@@ -185,8 +177,7 @@ fn xhr_ctor<'s>(
     if !require_construct_call(scope, &args, "XMLHttpRequest") {
         return;
     }
-    let generation = current_generation(scope);
-    let state = Rc::new(RefCell::new(XhrState::new(generation)));
+    let state = Rc::new(RefCell::new(XhrState::new()));
     let this = args.this();
     if let Some(upload) =
         WebIdlStore::new_instance(scope, InterfaceId::XmlHttpRequestUpload, XhrUploadMarker)

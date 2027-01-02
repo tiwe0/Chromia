@@ -7,6 +7,7 @@
 //! - `MediaQueryListEvent` inherits native `Event` (`InterfaceId::Event`) and
 //!   uses exception-preserving dictionary readers for `EventInit` + `media`/`matches`.
 
+use crate::css_parser::MAX_NESTING;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
@@ -105,7 +106,7 @@ impl MediaEnv {
         Self::from_profile(profile)
     }
 
-    fn from_scope(scope: &mut v8::PinScope) -> Self {
+    pub(crate) fn from_scope(scope: &mut v8::PinScope) -> Self {
         let op_state_rc = JsRuntime::op_state_from(scope);
         let op_state = op_state_rc.borrow();
         Self::from_op_state(&op_state)
@@ -405,14 +406,18 @@ fn has_balanced_outer_parens(s: &str) -> bool {
     depth == 0
 }
 
-fn eval_single_query(env: &MediaEnv, raw: &str) -> bool {
-    let q = raw.trim().to_ascii_lowercase();
+/// Evaluate `raw`, in lower case, that lies inside of `nesting` others.
+fn eval_single_query(env: &MediaEnv, raw: &str, nesting: usize) -> bool {
+    let q = raw.trim();
     if q.is_empty() || q == "all" || q == "screen" {
         return true;
     }
-    let stripped = q.strip_prefix("only ").map(str::trim).unwrap_or(&q);
+    if nesting > MAX_NESTING {
+        return false;
+    }
+    let stripped = q.strip_prefix("only ").map(str::trim).unwrap_or(q);
     if let Some(rest) = stripped.strip_prefix("not ") {
-        return !eval_single_query(env, rest);
+        return !eval_single_query(env, rest, nesting + 1);
     }
     split_and_clauses(stripped).into_iter().all(|tok| {
         let mut t = tok.trim();
@@ -423,12 +428,12 @@ fn eval_single_query(env: &MediaEnv, raw: &str) -> bool {
             return false;
         }
         if let Some(rest) = t.strip_prefix("not ") {
-            return !eval_single_query(env, rest);
+            return !eval_single_query(env, rest, nesting + 1);
         }
         if has_balanced_outer_parens(t) {
             t = t[1..t.len() - 1].trim();
             if t.contains('(') {
-                return eval_single_query(env, t);
+                return eval_single_query(env, t, nesting + 1);
             }
         }
         eval_single_feature(env, t)
@@ -440,7 +445,8 @@ fn eval_media_query(env: &MediaEnv, query: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    trimmed.split(',').any(|alt| eval_single_query(env, alt))
+    let query = trimmed.to_ascii_lowercase();
+    query.split(',').any(|alt| eval_single_query(env, alt, 0))
 }
 
 /// Evaluate a CSS Media Query list against `env` (used by `@media` and
@@ -753,3 +759,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .getter("matches", mqle_get_matches)
         .finish();
 }
+
+#[cfg(test)]
+#[path = "media_query_tests.rs"]
+mod tests;

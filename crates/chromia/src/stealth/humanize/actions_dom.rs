@@ -419,8 +419,9 @@ fn perform_default_click_activation_inner<'s>(
     }
 
     // Anchor activation (direct <a> or ancestor <a href="..."> via el.closest).
-    if let Some(anchor) = find_closest(scope, el, "a[href]")
+    if let Some(anchor) = find_closest(scope, el, "a:any-link")
         && let Some(href) = get_attr_string(scope, anchor, "href")
+            .or_else(|| get_attr_string(scope, anchor, "xlink:href"))
     {
         let trimmed = href.trim();
         if !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("javascript:") {

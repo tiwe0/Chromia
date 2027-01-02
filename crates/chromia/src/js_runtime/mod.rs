@@ -2,26 +2,40 @@
 //!
 //! MIT/Apache-2.0 licensed. Part of the chromia project.
 
-pub mod code_cache;
+mod busy;
+pub(crate) mod deliveries;
 pub mod extensions;
+pub(crate) mod heap;
+mod import_map;
 pub mod internal_state;
+pub(crate) mod module_document;
 pub mod module_loader;
+mod modules;
 pub mod native_fns;
 pub mod runtime;
+pub(crate) mod script_cache;
 pub mod snapshot;
+mod snapshot_cache;
 pub mod state;
+mod uncaught;
 pub mod utils;
 pub mod webidl;
 
+use crate::v8_deadline::RunningScripts;
 use crate::{dom::Dom, stealth::StealthProfile};
+use busy::Busy;
 use deno_core::{JsRuntime, v8};
+use extensions::fetch_ext::{FetchState, set_fetch_client};
 use extensions::nav_ext::NavSignal;
+use modules::outcome_of;
 use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
 use state::{ConsoleMessage, DomState};
+use webidl::dom::spa_loader::progress;
 
 /// A V8 JavaScript runtime with browser DOM bindings.
 pub struct BrowserJsRuntime {
     cpu_profiler: Option<crate::perf_profile_cpu::V8CpuProfilerHandle>,
+    heap: heap::Heap,
     inner: JsRuntime,
     /// Per-runtime navigation-pending signal. JS sets it via
     /// `op_set_pending_nav` whenever `__pendingNavigation` is assigned. The
@@ -31,8 +45,6 @@ pub struct BrowserJsRuntime {
     /// Monotonic creation sequence tracked on the current OS thread's V8
     /// isolate stack so containers like [`crate::PagePool`] preserve LIFO drop.
     isolate_seq: u64,
-    /// True when `BrowserModuleLoader` is installed (i.e. stealth profile set).
-    has_module_loader: bool,
 }
 
 impl Drop for BrowserJsRuntime {
@@ -44,6 +56,13 @@ impl Drop for BrowserJsRuntime {
         webidl::dispose_isolate_weak_slots(self.inner.v8_isolate());
         runtime::unregister_thread_isolate(self.isolate_seq);
     }
+}
+
+/// Scripts of a runtime may run while this exists: its isolate is the current
+/// one, and if nobody has set a deadline for them, they have a limit.
+struct Entered {
+    _scripts: RunningScripts,
+    _isolate: IsolateEnterGuard,
 }
 
 /// RAII guard that enters a V8 isolate on creation and exits it on drop,
@@ -83,6 +102,13 @@ impl Drop for IsolateEnterGuard {
 }
 
 impl BrowserJsRuntime {
+    fn enter(&mut self) -> Entered {
+        Entered {
+            _scripts: self.heap.start_scripts(),
+            _isolate: IsolateEnterGuard::enter(self.inner.v8_isolate()),
+        }
+    }
+
     /// Create a new runtime with the given DOM (no stealth profile).
     pub fn new(dom: Dom) -> Self {
         Self::with_options(dom, BrowserRuntimeOptions::default())
@@ -104,19 +130,25 @@ impl BrowserJsRuntime {
     /// Uses the cached V8 startup snapshot by default unless disabled via
     /// `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0` (see
     /// [`snapshot::should_use_snapshot`]).
-    pub fn with_options(dom: Dom, mut options: BrowserRuntimeOptions) -> Self {
-        if options.startup_snapshot.is_none() && snapshot::should_use_snapshot() {
-            options.startup_snapshot = Some(snapshot::get_snapshot());
-        }
-        let has_module_loader = options.stealth_profile.is_some();
+    pub fn with_options(dom: Dom, options: BrowserRuntimeOptions) -> Self {
         let (mut inner, nav_signal) = create_runtime_with_signals(dom, options);
         Self {
             cpu_profiler: crate::perf_profile_cpu::V8CpuProfilerHandle::start(&mut inner),
+            heap: heap::Heap::of(&mut inner),
             inner,
             nav_signal,
             isolate_seq: runtime::register_thread_isolate(),
-            has_module_loader,
         }
+    }
+
+    /// Like [`Self::with_options`], but refuses if the other pages have left no
+    /// room in this process for the memory of one more.
+    pub(crate) fn try_with_options(
+        dom: Dom,
+        options: BrowserRuntimeOptions,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        let _room = heap::Room::take()?;
+        Ok(Self::with_options(dom, options))
     }
 
     pub(crate) fn flush_cpu_profile(&mut self, stage: &str, keep_running: bool) {
@@ -138,55 +170,29 @@ impl BrowserJsRuntime {
         self.nav_signal.pending()
     }
 
+    /// Whether something is under way that a page which loads waits for. deno_core
+    /// counts more than that, such as an `import()` which is never answered.
+    pub(crate) fn is_busy(&mut self) -> bool {
+        let is_compiling = self.inner.v8_isolate().has_pending_background_tasks();
+        let state = self.inner.op_state();
+        let state = state.borrow();
+        let modules = state.try_borrow::<module_document::ModuleDocument>();
+        is_compiling || Busy::is_any(&state) || modules.is_some_and(|modules| modules.is_loading())
+    }
+
+    /// From now on the scripts of this page use `client`, as do runtimes of this
+    /// thread that have none of their own.
+    pub(crate) fn set_http_client(&mut self, client: &crate::net::HttpClient) {
+        let state = self.inner.op_state();
+        let state = state.borrow();
+        state.borrow::<FetchState>().set_client(client.clone());
+        set_fetch_client(client.clone());
+    }
+
     /// Reset the pending-navigation flag. Called by the event loop after
     /// it has acted on the signal (e.g., before starting a fresh iteration).
     pub fn reset_nav_pending(&self) {
         self.nav_signal.reset();
-    }
-
-    /// Get a thread-safe handle to the V8 isolate. Used to call
-    /// `terminate_execution()` from a watcher thread when a wall-clock
-    /// deadline expires — preempts CPU-bound JS spin loops that
-    /// `tokio::time::timeout` cannot interrupt because they never yield
-    /// to the tokio scheduler. The returned handle is `Send + Sync`.
-    pub fn isolate_handle(&mut self) -> deno_core::v8::IsolateHandle {
-        self.inner.v8_isolate().thread_safe_handle()
-    }
-
-    /// Cancel a previously-issued `terminate_execution()`. Required if
-    /// you want the runtime to be usable for further script execution
-    /// after a deadline fired. Without this, the next `execute_script`
-    /// returns "Uncaught Error: execution terminated".
-    pub fn cancel_terminate_execution(&mut self) {
-        self.inner.v8_isolate().cancel_terminate_execution();
-    }
-
-    /// V8's `used_heap_size` for this isolate, in bytes.
-    ///
-    /// Intended for monitoring warm reuse: pair with [`Self::collect_garbage`]
-    /// and sample after each navigation. On a healthy pool the value is flat
-    /// across navigations; a monotonic climb means something is retaining the
-    /// previous page (see `Page::reset_for_reuse`).
-    ///
-    /// Note this is V8 heap only — it excludes external/`ArrayBuffer` backing
-    /// stores and everything Rust-side, so it is not process RSS.
-    pub fn v8_heap_used_bytes(&mut self) -> usize {
-        self.inner
-            .v8_isolate()
-            .get_heap_statistics()
-            .used_heap_size()
-    }
-
-    /// Ask V8 to perform a full garbage collection.
-    ///
-    /// Only meaningful for measurement: call it before
-    /// [`Self::v8_heap_used_bytes`] so the reading reflects *live* (reachable)
-    /// objects rather than not-yet-collected garbage. Without it, heap-growth
-    /// numbers are dominated by GC scheduling noise. Not a correctness tool —
-    /// never call it on a hot path.
-    pub fn collect_garbage(&mut self) {
-        let _guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        self.inner.v8_isolate().low_memory_notification();
     }
 
     /// Execute a JavaScript script and return the string representation of the result.
@@ -199,6 +205,9 @@ impl BrowserJsRuntime {
         code: &str,
         name: Option<&str>,
     ) -> Result<String, deno_core::error::AnyError> {
+        if let Some(reason) = self.memory_error() {
+            return Err(reason);
+        }
         let __ctx = self.inner.main_context();
         // v8-149 + deno_core 0.403: a V8 isolate is entered (made the
         // thread-current isolate) when its `OwnedIsolate` is constructed and
@@ -211,9 +220,45 @@ impl BrowserJsRuntime {
         // `ContextScope::new` panic ("… do not belong to the same Isolate").
         // Re-enter this runtime's own isolate for the duration of the call so
         // the scope/context we build always match the thread-current isolate.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         deno_core::v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        code_cache::compile_and_run_classic_script(scope, code, name)
+        let mut script_origin = None;
+        if let Some(n) = name {
+            let n_v8 = deno_core::v8::String::new(scope, n).unwrap();
+            let resource_name = n_v8.into();
+            script_origin = Some(deno_core::v8::ScriptOrigin::new(
+                scope,
+                resource_name,
+                0,
+                0,
+                false,
+                0,
+                None,
+                false,
+                false,
+                false,
+                None,
+            ));
+        }
+
+        deno_core::v8::tc_scope!(let tc_scope, scope);
+        let script = script_cache::compile(tc_scope, code, script_origin.as_ref());
+        let value = script.and_then(|script| script.run(tc_scope));
+        let text_of = |value: v8::Local<v8::Value>| {
+            let text = value.to_string(tc_scope);
+            text.map_or_else(String::new, |text| text.to_rust_string_lossy(tc_scope))
+        };
+        let result = match value {
+            Some(value) => Ok(text_of(value)),
+            None => Err(match tc_scope.exception() {
+                Some(exception) => text_of(exception),
+                None => "script execution failed".to_string(),
+            }),
+        };
+        match self.heap.error() {
+            Some(reason) => Err(reason),
+            None => result.map_err(deno_core::error::AnyError::msg),
+        }
     }
 
     /// Run the V8 event loop until all pending work is done.
@@ -225,77 +270,25 @@ impl BrowserJsRuntime {
         // the long note in `execute_script`. Without this, sites that spawn
         // iframes/workers crash with the scope.rs "not the same Isolate" panic.
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        self.inner
-            .run_event_loop(deno_core::PollEventLoopOptions::default())
-            .await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))
+        let turns = self
+            .inner
+            .run_event_loop(deno_core::PollEventLoopOptions::default());
+        outcome_of(turns.await)
     }
 
-    /// P2 — load + evaluate an EXTERNAL ES module (`<script type="module" src>`).
-    /// The configured `BrowserModuleLoader` fetches the import graph on demand;
-    /// we drive the event loop so those async fetches + top-level async work
-    /// resolve. Returns Err for the caller to log — a throwing/failing module
-    /// must NOT blank the page (matches classic-script handling).
-    pub async fn load_eval_module_url(
-        &mut self,
-        url: &str,
-    ) -> Result<(), deno_core::error::AnyError> {
-        let spec = deno_core::ModuleSpecifier::parse(url)
-            .map_err(|e| deno_core::error::AnyError::msg(format!("module url {url}: {e}")))?;
-        // v8-149: see `run_event_loop` — module loading drives V8 and must
-        // target this runtime's isolate, not a more-recently-entered child's.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let mod_id = self.inner.load_side_es_module(&spec).await?;
-        self.eval_module(mod_id).await
-    }
-
-    /// P2 — load + evaluate an INLINE ES module. `specifier` must be a unique
-    /// URL whose path is the document URL (e.g. `https://site/p#oxide-mod-3`) so
-    /// relative `import`s resolve against the document while staying distinct
-    /// from other inline modules on the page. Routes cache-eligible modules
-    /// (`>= MIN_SCRIPT_BYTES`) through `BrowserModuleLoader` so V8 bytecode
-    /// caching (`SourceCodeCacheInfo` + `code_cache_ready`) applies.
-    pub async fn load_eval_module_code(
-        &mut self,
-        specifier: &str,
-        code: String,
-    ) -> Result<(), deno_core::error::AnyError> {
-        let spec = deno_core::ModuleSpecifier::parse(specifier).map_err(|e| {
-            deno_core::error::AnyError::msg(format!("inline module spec {specifier}: {e}"))
-        })?;
-        // v8-149: see `run_event_loop` — module loading drives V8 and must
-        // target this runtime's isolate, not a more-recently-entered child's.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let mod_id = if self.has_module_loader
-            && code_cache::is_enabled()
-            && code.len() >= code_cache::MIN_SCRIPT_BYTES
-        {
-            let _staged = code_cache::StagedModuleGuard::stage(spec.as_str(), code);
-            self.inner.load_side_es_module(&spec).await?
-        } else {
-            self.inner
-                .load_side_es_module_from_code(&spec, code)
-                .await?
-        };
-        self.eval_module(mod_id).await
-    }
-
-    async fn eval_module(
-        &mut self,
-        mod_id: deno_core::ModuleId,
-    ) -> Result<(), deno_core::error::AnyError> {
-        // v8-149: see `run_event_loop` — mod_evaluate + the loop drive run on
-        // this runtime's isolate; re-enter it in case a child is current.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let eval = self.inner.mod_evaluate(mod_id);
-        // Drive the loop so the loader's async fetches + any top-level await
-        // resolve, THEN await the module's evaluation result.
-        self.inner
-            .run_event_loop(deno_core::PollEventLoopOptions::default())
-            .await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        eval.await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))
+    /// Run the scripts that are due now. The task that calls this is woken when
+    /// there is more.
+    pub(crate) async fn run_what_is_due(&mut self) -> Result<(), deno_core::error::AnyError> {
+        let options = deno_core::PollEventLoopOptions::default();
+        let turn = std::future::poll_fn(|cx| {
+            let _entered = self.enter();
+            let turn = self.inner.poll_event_loop(cx, options);
+            std::task::Poll::Ready(match turn {
+                std::task::Poll::Ready(result) => result,
+                std::task::Poll::Pending => Ok(()),
+            })
+        });
+        outcome_of(turn.await)
     }
 
     /// Clear per-document native WebIDL state (event listeners, `History`
@@ -303,8 +296,9 @@ impl BrowserJsRuntime {
     /// marks/measures/observers) for warm page reuse.
     pub fn reset_webidl_for_reuse(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        script_cache::forget_new_code(scope);
         webidl::reset_for_reuse(scope);
     }
 
@@ -312,7 +306,7 @@ impl BrowserJsRuntime {
     /// document (retiring `src/js/humanize.js`).
     pub fn install_humanize(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         crate::stealth::humanize::install(scope);
     }
@@ -322,7 +316,7 @@ impl BrowserJsRuntime {
     /// re-installation (which would clobber page-authored polyfills/wrappers).
     pub fn run_stealth_cleanup(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::purge_internal_globals(scope);
     }
@@ -331,64 +325,62 @@ impl BrowserJsRuntime {
     /// reset baseline purely in Rust/`v8::Private`.
     pub fn mark_globals_baseline(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::mark_globals_baseline(scope);
     }
 
-    /// Delete all page-added globals and restore baseline `on*` handlers purely
-    /// in Rust/`v8::Private`.
-    pub fn reset_page_globals(&mut self) -> u32 {
-        let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        webidl::stealth_cleanup::reset_page_globals(scope)
+    /// Delete all page-added globals purely in Rust/`v8::Private`.
+    pub fn remove_page_globals(&mut self) -> u32 {
+        self.with_scope(webidl::stealth_cleanup::remove_page_globals)
     }
 
-    /// Set or clear `document.currentScript` natively in Rust without any JS
-    /// bridge on `globalThis`.
+    /// Restore baseline `on*` handlers purely in Rust/`v8::Private`.
+    pub fn restore_page_handlers(&mut self) {
+        self.with_scope(webidl::stealth_cleanup::restore_page_handlers);
+    }
+
+    /// The classic script `node_id` of the markup runs from now on, or none any more:
+    /// `document.currentScript`, and where `document.write()` goes.
     pub fn set_current_script_node(&mut self, node_id: Option<u32>) {
-        let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        let val: v8::Local<v8::Value> =
-            match node_id.and_then(|id| webidl::dom::wrapper::wrap_node(scope, id)) {
-                Some(obj) => obj.into(),
-                None => v8::null(scope).into(),
-            };
-        webidl::dom::spa_loader::set_current_script(scope, val);
+        self.with_scope(|scope| {
+            webidl::dom::spa_loader::enter_script_of_markup(scope, node_id);
+        });
     }
 
-    /// Synchronously transition `document.readyState` through `'interactive'`
-    /// (`readystatechange` + `DOMContentLoaded`) and `'complete'`
-    /// (`readystatechange` + `load`) purely in Rust.
+    /// The scripts of the document have run. Transition `document.readyState` to
+    /// `'interactive'` (`readystatechange` + `DOMContentLoaded`), and to
+    /// `'complete'` (`readystatechange` + `load`) as soon as the scripts and style
+    /// sheets are there that they have added, purely in Rust.
     pub fn fire_document_lifecycle_events(&mut self) {
-        let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        fire_document_lifecycle_in_scope(scope);
+        self.with_scope(progress::scripts_have_run);
     }
 
-    /// Schedule the document lifecycle transitions (`interactive` ->
-    /// `DOMContentLoaded` -> `complete` -> `load`) on a ref'd 0ms macrotask
+    /// The document counts as loaded, whatever its scripts have added that is still
+    /// missing. Returns `false` if it did so before.
+    pub(crate) fn wait_no_longer_for_load(&mut self) -> bool {
+        self.with_scope(progress::wait_no_longer)
+    }
+
+    /// Like [`Self::fire_document_lifecycle_events`], but on a ref'd 0ms macrotask
     /// purely in Rust/V8 (zero `_chromia` JS global).
     pub fn schedule_document_lifecycle_events(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         if let Some(cb) = v8::Function::builder(doc_lifecycle_macrotask_cb)
             .length(0)
             .constructor_behavior(v8::ConstructorBehavior::Throw)
             .build(scope)
         {
-            let _ = webidl::timers::schedule_macrotask(scope, cb);
+            webidl::timers::schedule_macrotask(scope, cb);
         }
     }
 
     /// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
     pub fn sample_raf_jitter_ms(&mut self) -> f64 {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::timers::sample_raf_jitter_ms(scope)
     }
@@ -398,7 +390,7 @@ impl BrowserJsRuntime {
     pub fn drain_and_dispatch_csp_violations(&mut self) -> Vec<internal_state::CspViolationEntry> {
         {
             let __ctx = self.inner.main_context();
-            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            let _entered = self.enter();
             v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
             webidl::fetch_fn::drain_csp_violations_native(scope);
         }
@@ -408,7 +400,7 @@ impl BrowserJsRuntime {
     /// Sample one behavioral RNG draw `[0.0, 1.0)` natively in Rust.
     pub fn sample_behavior_random(&mut self) -> f64 {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::sample_behavior_random(scope)
     }
@@ -431,7 +423,7 @@ impl BrowserJsRuntime {
             return 0;
         }
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::drain_cross_tab_events(scope)
     }
@@ -450,23 +442,20 @@ impl BrowserJsRuntime {
         // mappings from the previous document can never alias new arena NodeIds.
         {
             let __ctx = self.inner.main_context();
-            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            let _entered = self.enter();
             v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
             webidl::dom::reset_for_reuse(scope);
         }
-        let raw_import_maps = crate::script_runner::find_import_maps(&dom);
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
-        if let Some(handle) = state.try_borrow::<module_loader::ImportMapHandle>() {
-            handle.replace_raw(raw_import_maps);
+        if let Some(document) = state.try_borrow::<module_document::ModuleDocument>() {
+            document.enter(&dom, None);
         }
         // Replace DomState — ops will pick up the new DOM on next call
         let mut dom_state = DomState::new(dom);
         dom_state.stylesheets = stylesheets;
-        dom_state.update_cached_rules();
+        dom_state.stylesheets_changed();
         state.put(dom_state);
-        // Reset timer state (clear pending timers from old page)
-        state.put(extensions::timer_ext::TimerState::new());
     }
 
     /// Take the DOM out of the runtime (consumes self).
@@ -500,24 +489,8 @@ impl BrowserJsRuntime {
     pub fn get_local_storage(&mut self) -> std::collections::HashMap<String, String> {
         let state = self.inner.op_state();
         let state = state.borrow();
-        if let Some(binding) = state.try_borrow::<crate::tab_context::TabContextBinding>() {
-            let origin = state
-                .try_borrow::<DomState>()
-                .and_then(|d| {
-                    d.base_url
-                        .as_ref()
-                        .map(|u| crate::tab_context::normalize_origin(u.as_str()))
-                })
-                .or_else(|| {
-                    binding
-                        .context
-                        .get_inbox(&binding.tab_id)
-                        .map(|i| i.origin())
-                })
-                .unwrap_or_else(|| "null".to_string());
-            if !origin.is_empty() && origin != "null" {
-                return binding.context.local_storage().snapshot_origin(&origin);
-            }
+        if let Some((tab, _, origin)) = webidl::storage::shared_storage(&state) {
+            return tab.context.local_storage().snapshot_origin(&origin);
         }
         state.borrow::<DomState>().local_storage()
     }
@@ -526,33 +499,10 @@ impl BrowserJsRuntime {
     pub fn set_local_storage(&mut self, entries: std::collections::HashMap<String, String>) {
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
-        if let Some(binding) = state
-            .try_borrow::<crate::tab_context::TabContextBinding>()
-            .cloned()
-        {
-            let origin = state
-                .try_borrow::<DomState>()
-                .and_then(|d| {
-                    d.base_url
-                        .as_ref()
-                        .map(|u| crate::tab_context::normalize_origin(u.as_str()))
-                })
-                .or_else(|| {
-                    binding
-                        .context
-                        .get_inbox(&binding.tab_id)
-                        .map(|i| i.origin())
-                })
-                .unwrap_or_else(|| "null".to_string());
-            if !origin.is_empty() && origin != "null" {
-                binding
-                    .context
-                    .local_storage()
-                    .replace_origin(&origin, entries);
-                return;
-            }
+        match webidl::storage::shared_storage(&state) {
+            Some((tab, _, origin)) => tab.context.local_storage().replace_origin(&origin, entries),
+            None => state.borrow_mut::<DomState>().set_local_storage(entries),
         }
-        state.borrow_mut::<DomState>().set_local_storage(entries);
     }
 
     /// Export all in-memory IndexedDB databases, stores, indexes, and records as JSON.
@@ -585,9 +535,14 @@ impl BrowserJsRuntime {
     /// crate-internal callers (e.g. `page_eval`) need zero `unsafe`.
     pub(crate) fn with_scope<R>(&mut self, f: impl FnOnce(&mut v8::PinScope<'_, '_>) -> R) -> R {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         f(scope)
+    }
+
+    /// The address of the page, as `location.href` gives it.
+    pub(crate) fn address(&self) -> Option<String> {
+        webidl::navigation::address_of_page(&self.inner.op_state().borrow())
     }
 
     /// Get the OpState (shared state).
@@ -667,11 +622,6 @@ impl BrowserJsRuntime {
         internal_state::with_op_state_mut(&op_state, |s| s.js_terminated = terminated);
     }
 
-    pub fn set_internal_base_url(&mut self, url: Option<String>) {
-        let op_state = self.inner.op_state();
-        internal_state::with_op_state_mut(&op_state, |s| s.base_url = url);
-    }
-
     pub fn replace_js_cookies(&mut self, cookies: std::collections::HashMap<String, String>) {
         let op_state = self.inner.op_state();
         internal_state::with_op_state_mut(&op_state, |s| s.replace_js_cookies(cookies));
@@ -723,41 +673,10 @@ impl BrowserJsRuntime {
     }
 }
 
-fn dispatch_trusted_lifecycle_event(
-    scope: &mut v8::PinScope,
-    target: v8::Local<v8::Object>,
-    ev_type: &str,
-    bubbles: bool,
-) {
-    if let Some(ev) = webidl::events::new_event(scope, ev_type, bubbles, false) {
-        let _ = webidl::events::mark_event_trusted(scope, ev.into());
-        let _ = webidl::events::dispatch_event_on(scope, target, ev);
-    }
-}
-
-fn fire_document_lifecycle_in_scope(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let doc_opt = webidl::builder::get_prop(scope, global, "document")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-
-    internal_state::set_document_ready_state(scope, "interactive");
-    if let Some(doc) = doc_opt {
-        dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
-        dispatch_trusted_lifecycle_event(scope, doc, "DOMContentLoaded", true);
-    }
-    dispatch_trusted_lifecycle_event(scope, global, "DOMContentLoaded", true);
-
-    internal_state::set_document_ready_state(scope, "complete");
-    if let Some(doc) = doc_opt {
-        dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
-    }
-    dispatch_trusted_lifecycle_event(scope, global, "load", false);
-}
-
 fn doc_lifecycle_macrotask_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    fire_document_lifecycle_in_scope(scope);
+    progress::scripts_have_run(scope);
 }

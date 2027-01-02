@@ -9,18 +9,8 @@ pub(super) struct AliasSpec {
     pub ios_hidden: bool,
 }
 
-/// Legacy Chrome 148 `webkit*` Window constructor aliases.
+/// Legacy Chrome 148 `webkit*` Window aliases of table interfaces.
 pub(super) const ALIAS_SPECS: &[AliasSpec] = &[
-    AliasSpec {
-        alias: "webkitMediaStream",
-        target: "MediaStream",
-        ios_hidden: false,
-    },
-    AliasSpec {
-        alias: "webkitRTCPeerConnection",
-        target: "RTCPeerConnection",
-        ios_hidden: false,
-    },
     AliasSpec {
         alias: "webkitSpeechGrammar",
         target: "SpeechGrammar",

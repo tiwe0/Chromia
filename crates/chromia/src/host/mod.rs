@@ -20,15 +20,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
 
-use serde::{Deserialize, Serialize};
-
+use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
 
 mod frames;
+mod idle;
 mod locator;
 pub mod manager;
+mod snapshot;
+mod thread;
+
+use thread::PageThread;
 
 pub use crate::net::{
     ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, BandwidthMeter,
@@ -79,23 +82,9 @@ pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
 pub use manager::{
     CreateInstanceRequest, CreateTabRequest, InstanceHandle, InstanceInfo, InstanceManager,
-    TabHandle, TabInfo, V8_THREAD_STACK_SIZE,
+    NavigateOptions, TabHandle, TabInfo, V8_THREAD_STACK_SIZE,
 };
-
-/// A `Send` snapshot of a rendered page (the `Page` itself stays on the engine
-/// thread).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PageSnapshot {
-    pub url: String,
-    pub title: String,
-    pub html: String,
-    pub text: String,
-    /// Honest outcome tag: `pass`, `thin-shell`, `render-incomplete`,
-    /// `edge-block`, `sensor-fail`, `challenge-incomplete`.
-    pub verdict: String,
-    /// Whether `verdict` is one of the challenge classes.
-    pub is_challenge: bool,
-}
+pub use snapshot::{Contents, PageSnapshot};
 
 /// Errors surfaced across the channel boundary (all `Send`).
 #[derive(Debug, thiserror::Error)]
@@ -146,6 +135,18 @@ pub enum HostError {
     Locator(#[from] LocatorError),
     #[error("{0}")]
     Extract(#[from] ExtractError),
+}
+
+impl HostError {
+    /// For the message of a script that could not be evaluated.
+    fn of_evaluate(message: impl ToString) -> Self {
+        let message = message.to_string();
+        if crate::is_eval_timeout_error(&message) {
+            Self::EvaluateTimeout(message)
+        } else {
+            Self::Engine(message)
+        }
+    }
 }
 
 impl From<InteractError> for HostError {
@@ -204,6 +205,7 @@ enum Cmd {
         url: String,
         profile: Box<StealthProfile>,
         max_iter: u8,
+        contents: Contents,
         reply: Sender<Result<PageSnapshot, HostError>>,
     },
     Evaluate {
@@ -326,17 +328,14 @@ pub struct EngineHandle {
     // can sit behind an `Arc` shared by the Python `Browser`/`Page` objects and
     // be borrowed across `Python::allow_threads`.
     tx: Mutex<Sender<Cmd>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<PageThread>,
 }
 
 impl EngineHandle {
     /// Spawn the dedicated engine thread and return a handle to it.
     pub fn spawn() -> Self {
         let (tx, rx) = channel::<Cmd>();
-        let thread = std::thread::Builder::new()
-            .name("chromia-engine".into())
-            .stack_size(V8_THREAD_STACK_SIZE)
-            .spawn(move || engine_loop(rx))
+        let thread = PageThread::spawn("chromia-engine".into(), move || engine_loop(rx))
             .expect("failed to spawn chromia engine thread");
         EngineHandle {
             tx: Mutex::new(tx),
@@ -352,6 +351,17 @@ impl EngineHandle {
         profile: StealthProfile,
         max_iter: u8,
     ) -> Result<PageSnapshot, HostError> {
+        self.navigate_for(Contents::ALL, url, profile, max_iter)
+    }
+
+    /// [`Self::navigate`] with a snapshot that only holds these contents.
+    pub fn navigate_for(
+        &self,
+        contents: Contents,
+        url: &str,
+        profile: StealthProfile,
+        max_iter: u8,
+    ) -> Result<PageSnapshot, HostError> {
         let (reply, rx) = channel();
         self.tx
             .lock()
@@ -360,6 +370,7 @@ impl EngineHandle {
                 url: url.to_string(),
                 profile: Box::new(profile),
                 max_iter,
+                contents,
                 reply,
             })
             .map_err(|_| HostError::Disconnected)?;
@@ -547,19 +558,30 @@ impl Drop for EngineHandle {
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(Cmd::Shutdown);
         }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(thread) = self.thread.take() {
+            thread.join();
         }
     }
+}
+
+/// Close a page whose scripts were stopped as they used up their memory: it is
+/// of no use, and the memory is missing elsewhere. Returns whether it was.
+fn close_without_memory(current: &mut Option<crate::Page>) -> bool {
+    let Some(page) = current.as_mut() else {
+        return false;
+    };
+    let Some(reason) = page.memory_error() else {
+        return false;
+    };
+    tracing::warn!(url = %redact_raw_proxy_url(&page.url()), %reason, "page closed");
+    *current = None;
+    true
 }
 
 /// The engine thread's main loop. Owns the live `Page` and a current-thread
 /// runtime + `LocalSet` (required because the engine spawns `!Send` tasks).
 fn engine_loop(rx: Receiver<Cmd>) {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build engine runtime");
+    let rt = crate::event_loop::runtime_of_thread().expect("failed to build engine runtime");
     let local = tokio::task::LocalSet::new();
 
     local.block_on(
@@ -567,10 +589,10 @@ fn engine_loop(rx: Receiver<Cmd>) {
         Box::pin(async move {
             let mut current: Option<crate::Page> = None;
 
-            // Blocking recv() between commands is fine: this thread does nothing
-            // else, and during a navigate `.await` the LocalSet drives the engine's
-            // own tasks. Commands are processed strictly one at a time.
-            while let Ok(cmd) = rx.recv() {
+            // Blocking between commands is fine: this thread does nothing else,
+            // and during a navigate `.await` the LocalSet drives the engine's own
+            // tasks. Commands are processed strictly one at a time.
+            while let Some(cmd) = idle::next(&rx, current.as_mut()) {
                 match cmd {
                     Cmd::Shutdown => {
                         drop(current.take());
@@ -580,6 +602,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         url,
                         profile,
                         max_iter,
+                        contents,
                         reply,
                     } => {
                         // Move any previously loaded `Page` into a pre-commit
@@ -613,15 +636,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                                     pending_prev.borrow().is_none(),
                                     "before_commit must drop prior Page before creating a new V8 isolate"
                                 );
-                                let verdict = page.challenge_verdict();
-                                let snap = PageSnapshot {
-                                    url: page.url().to_string(),
-                                    title: page.title(),
-                                    html: page.content(),
-                                    text: page.text_content(),
-                                    verdict: verdict.as_str().to_string(),
-                                    is_challenge: verdict.is_challenge(),
-                                };
+                                let snap = PageSnapshot::of(&mut page, contents);
                                 current = Some(page);
                                 Ok(snap)
                             }
@@ -641,21 +656,14 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         reply,
                     } => {
                         let res = match current.as_mut() {
-                            Some(p) if !await_promise && timeout.is_none() => p
-                                .evaluate(&js)
-                                .map_err(|e| HostError::Engine(e.to_string())),
+                            Some(p) if !await_promise && timeout.is_none() => {
+                                p.evaluate(&js).map_err(HostError::of_evaluate)
+                            }
                             Some(p) => {
                                 let eval_timeout = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
                                 p.evaluate_with_options(&js, await_promise, eval_timeout)
                                     .await
-                                    .map_err(|e| {
-                                        let msg = e.to_string();
-                                        if crate::is_eval_timeout_error(&msg) {
-                                            HostError::EvaluateTimeout(msg)
-                                        } else {
-                                            HostError::Engine(msg)
-                                        }
-                                    })
+                                    .map_err(HostError::of_evaluate)
                             }
                             None => Err(HostError::NoPage),
                         };
@@ -668,19 +676,10 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         reply,
                     } => {
                         let res = match current.as_mut() {
-                            Some(p) if !await_promise && timeout.is_none() => {
-                                p.evaluate_json(&js).map_err(HostError::Engine)
-                            }
                             Some(p) => p
                                 .evaluate_json_with_options(&js, await_promise, timeout)
                                 .await
-                                .map_err(|msg| {
-                                    if crate::is_eval_timeout_error(&msg) {
-                                        HostError::EvaluateTimeout(msg)
-                                    } else {
-                                        HostError::Engine(msg)
-                                    }
-                                }),
+                                .map_err(HostError::of_evaluate),
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);
@@ -768,8 +767,10 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         locator::handle_engine_extract_cmd(&mut current, spec, reply).await;
                     }
                 }
+                close_without_memory(&mut current);
             }
             drop(current.take());
+            crate::js_runtime::extensions::websocket_ext::say_goodbye().await;
         }),
     );
 }

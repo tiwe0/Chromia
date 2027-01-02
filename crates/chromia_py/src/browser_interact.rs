@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use chromia::host::{
-    ClickOptions, CreateTabRequest, HostError, NetworkRulesConfig, ScrollOptions, TypeOptions,
-    WaitForOptions, stealth::presets,
+    ClickOptions, CreateTabRequest, HostError, NavigateOptions, NetworkRulesConfig, ScrollOptions,
+    TypeOptions, WaitForOptions, stealth::presets,
 };
 use chromia::profile_store::PersistedState;
 use pyo3::exceptions::PyValueError;
@@ -197,21 +197,9 @@ pub(crate) fn exec_active_navigate(
     py: Python<'_>,
     session: &Arc<BrowserSession>,
     url: &str,
-    max_iterations: u8,
-    timeout_ms: Option<u64>,
-    wait_for_selector: Option<String>,
-    wait_for_function: Option<String>,
-    wait_for_network_idle_ms: Option<u64>,
-    network_idle_max_inflight: Option<usize>,
+    options: NavigateOptions,
 ) -> PyResult<Page> {
-    let wait = build_spa_wait(
-        wait_for_selector,
-        wait_for_function,
-        wait_for_network_idle_ms,
-        network_idle_max_inflight,
-    );
     session.ensure_open()?;
-    let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
     let rt = tokio_rt()?;
     let handle = Arc::clone(&session.handle);
     let url = url.to_string();
@@ -220,13 +208,7 @@ pub(crate) fn exec_active_navigate(
             rt.block_on(async {
                 if let Some(tid) = handle.info().active_tab_id {
                     match handle
-                        .tab_navigate_with_options(
-                            &tid,
-                            &url,
-                            max_iterations,
-                            timeout,
-                            wait.clone(),
-                        )
+                        .tab_navigate_with_options(&tid, &url, options.clone())
                         .await
                     {
                         Ok(snap) => return Ok((tid, snap)),
@@ -234,9 +216,7 @@ pub(crate) fn exec_active_navigate(
                         Err(err) => return Err(err),
                     }
                 }
-                let snap = handle
-                    .navigate_with_options(&url, max_iterations, timeout, wait)
-                    .await?;
+                let snap = handle.navigate_with_options(&url, options).await?;
                 let tid = handle
                     .info()
                     .active_tab_id

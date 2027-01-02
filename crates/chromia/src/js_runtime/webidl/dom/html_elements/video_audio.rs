@@ -6,13 +6,14 @@ use super::media::{media_zero_u32, with_media_state_mut};
 use crate::dom::node::QualName;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, define_on_global, get_prop, require_construct_call,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, ReflectAttr, define_lazy_on_global, get_prop, named_constructor,
+    require_construct_call, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers;
 use deno_core::{JsRuntime, v8};
 
 fn is_gecko_ua(scope: &v8::PinScope) -> bool {
@@ -48,9 +49,9 @@ fn rvfc_timer_fire<'s>(
         .get_index(scope, 1)
         .and_then(|v| v.uint32_value(scope))
         .unwrap_or(0);
-    with_media_state_mut(scope, |s| {
-        s.pending_rvfc.remove(&rvfc_id);
-    });
+    if !with_media_state_mut(scope, |s| s.pending_rvfc.remove(&rvfc_id)) {
+        return; // cancelled
+    }
 
     let now_ms = {
         let global = scope.get_current_context().global(scope);
@@ -116,19 +117,8 @@ fn video_request_vfc<'s>(
     else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
-    if let Some(st_fn) = get_prop(scope, global, "setTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    {
-        let delay = v8::Integer::new(scope, 16);
-        if let Some(handle_val) = st_fn.call(scope, global.into(), &[fire_fn.into(), delay.into()])
-            && let Some(handle) = handle_val.int32_value(scope)
-        {
-            with_media_state_mut(scope, |s| {
-                s.pending_rvfc.insert(id, handle);
-            });
-        }
-    }
+    timers::schedule_timeout(scope, fire_fn, 16);
+    with_media_state_mut(scope, |s| s.pending_rvfc.insert(id));
     rv.set_uint32(id);
 }
 
@@ -143,16 +133,7 @@ fn video_cancel_vfc<'s>(
     let Some(id) = args.get(0).uint32_value(scope) else {
         return;
     };
-    let handle = with_media_state_mut(scope, |s| s.pending_rvfc.remove(&id));
-    if let Some(h) = handle {
-        let global = scope.get_current_context().global(scope);
-        if let Some(ct_fn) = get_prop(scope, global, "clearTimeout")
-            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        {
-            let hv = v8::Integer::new(scope, h);
-            let _ = ct_fn.call(scope, global.into(), &[hv.into()]);
-        }
-    }
+    with_media_state_mut(scope, |s| s.pending_rvfc.remove(&id));
 }
 
 fn video_get_playback_quality<'s>(
@@ -225,30 +206,21 @@ fn audio_named_ctor<'s>(
 
 /// Install the named `Audio` constructor in the current Window context
 /// (`Audio.prototype === HTMLAudioElement.prototype`, `Audio !== HTMLAudioElement`).
+fn audio_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let id = InterfaceId::HtmlAudioElement;
+    if let Some(audio) = named_constructor(scope, &args, "Audio", id, audio_named_ctor) {
+        rv.set(audio.into());
+    }
+}
+
 pub(super) fn install_audio_named_ctor(scope: &mut v8::PinScope) {
-    let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::HtmlAudioElement) else {
-        return;
-    };
-    let Some(ctor) = v8::Function::builder(audio_named_ctor)
-        .length(0)
-        .build(scope)
-    else {
-        return;
-    };
-    if let Some(name) = v8_str(scope, "Audio") {
-        ctor.set_name(name);
-    }
-    if let Some(pk) = v8_str(scope, "prototype") {
-        let _ = ctor.define_own_property(
-            scope,
-            pk.into(),
-            proto.into(),
-            v8::PropertyAttribute::READ_ONLY
-                | v8::PropertyAttribute::DONT_ENUM
-                | v8::PropertyAttribute::DONT_DELETE,
-        );
-    }
-    define_on_global(scope, "Audio", ctor.into());
+    let none = v8::undefined(scope).into();
+    define_lazy_on_global(scope, "Audio", audio_getter, none);
 }
 
 /// Register native `HTMLVideoElement`, `HTMLAudioElement`, and the `Audio`

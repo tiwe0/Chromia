@@ -7,9 +7,11 @@
 //! stylesheets.
 //!
 //! Invariants:
-//! - Strictly bounded LRU by both entry count and estimated byte footprint
+//! - Strictly bounded LRU by both entry count and byte footprint
 //!   (zero unbounded memory growth, zero external crates, zero `unsafe`).
 //! - Exact source-string equality check on hash lookup (zero collision risk).
+//! - A page cannot tell from the time a sheet takes that another session has
+//!   loaded it: a session parses each sheet itself until several have brought it.
 //! - `@media` predicates are NOT baked into cached entries; they are re-evaluated
 //!   cheaply against the active [`MediaEnv`] on document assembly.
 //! - Identical `<style>` blocks appearing multiple times or reordered in the DOM
@@ -17,32 +19,40 @@
 //!   `source_order` and CSS Cascading Level 5 `@layer` ranks.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::hash::BuildHasher;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::css_parser::ast::{Block, Rule};
 use crate::css_selectors::SelectorList;
+use crate::js_runtime::extensions::fetch_ext::with_fetch_client;
 use crate::js_runtime::state::CachedRule;
-use crate::js_runtime::webidl::cssom::at_rules::{
-    AtPropertyDef, component_values_to_css, parse_at_property_def,
-};
+use crate::js_runtime::webidl::cssom::at_rules::AtPropertyDef;
 use crate::js_runtime::webidl::cssom::css_supports::eval_css_supports_condition;
 use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
-use crate::layout::fast_hash::FastMap;
+use crate::layout::fast_hash::{FastMap, FxBuildHasher};
 pub(crate) use crate::layout::selector_buckets::{
     BucketKey, BucketTarget, SubjectClassification, classify_selector,
 };
 
-use super::{CompiledDecl, compile_layout_decl};
+use crate::net::{ENOUGH_SESSIONS, HttpClient, Session};
 
-const MAX_CSS_RULE_DEPTH: usize = 16;
+use super::CompiledDecl;
+use layer_tree::LayerTree;
+use parse::parse_stylesheet;
+
+#[path = "layer_tree.rs"]
+mod layer_tree;
+#[path = "sheet_parse.rs"]
+mod parse;
+#[path = "sheet_weight.rs"]
+mod sheet_weight;
 
 /// Default maximum cached stylesheets in the process-wide LRU cache.
 pub(crate) const DEFAULT_MAX_CACHED_SHEETS: usize = 256;
-/// Default total estimated byte cap for the process-wide stylesheet LRU cache.
+/// Default total byte cap for the process-wide stylesheet LRU cache.
 pub(crate) const DEFAULT_MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 /// Single stylesheets larger than this cap are parsed directly without
 /// evicting existing LRU entries.
-pub(crate) const DEFAULT_MAX_SINGLE_SHEET_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_SINGLE_SHEET_BYTES: usize = 8 * 1024 * 1024;
 
 /// Sentinel `layer_rank` for unlayered author rules.
 ///
@@ -66,10 +76,8 @@ pub(crate) struct ParsedDecl {
 pub(crate) struct ParsedStyleRule {
     pub(crate) selector_str: Box<str>,
     pub(crate) selectors: SelectorList,
-    pub(crate) decls: Box<[ParsedDecl]>,
-    /// Pre-compiled layout declaration actions so rebuilding
-    /// `CompiledLayoutRuleIndex` avoids re-parsing CSS values for unchanged
-    /// stylesheets.
+    pub(crate) decls: Box<[Arc<ParsedDecl>]>,
+    /// Those of them that matter for the layout or for the text of a page.
     pub(crate) layout_decls: Arc<[CompiledDecl]>,
     /// True iff at least one declaration in this rule is a `--*` custom property.
     pub(crate) has_custom_props: bool,
@@ -104,9 +112,11 @@ pub(crate) enum ParsedSheetItem {
 /// Immutable, content-addressed parsed stylesheet shared via [`Arc`].
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedStylesheet {
+    /// The text that was parsed.
+    pub(crate) source: Box<str>,
     pub(crate) source_hash: u64,
-    pub(crate) source_len: usize,
-    pub(crate) approx_bytes: usize,
+    /// How much memory all of it takes.
+    pub(crate) bytes: usize,
     pub(crate) items: Box<[ParsedSheetItem]>,
     pub(crate) has_property_rules: bool,
     /// Pre-flattened rule slice when no `@media`, `@supports`, or `@layer` is present.
@@ -143,14 +153,38 @@ pub struct SheetCacheStats {
 struct LruSlot {
     prev: Option<usize>,
     next: Option<usize>,
-    hash: u64,
-    source: Box<str>,
     sheet: Arc<ParsedStylesheet>,
-    approx_bytes: usize,
+    /// Who has parsed the sheet, until [`ENOUGH_SESSIONS`] have.
+    sessions: Vec<Session>,
     occupied: bool,
 }
 
-/// Bounded O(1) safe doubly-linked LRU cache keyed by `(fnv1a_64, exact source)`.
+impl LruSlot {
+    /// Whether the pages of `session` may find the sheet here. They can measure
+    /// whether it had to be parsed, and must not learn from that what another
+    /// session has loaded.
+    fn is_open_to(&self, session: &Session) -> bool {
+        self.sessions.len() >= ENOUGH_SESSIONS
+            || self.sessions.iter().any(|known| known.ptr_eq(session))
+    }
+}
+
+/// A sheet that a page parses at this moment. Others of its session that need it
+/// wait for the result.
+struct Work {
+    hash: u64,
+    session: Session,
+    result: Arc<OnceLock<Arc<ParsedStylesheet>>>,
+}
+
+/// What the cache has for a page that needs a sheet.
+enum Found {
+    Sheet(Arc<ParsedStylesheet>),
+    /// The page parses the sheet, unless another one does so already.
+    Work(Arc<OnceLock<Arc<ParsedStylesheet>>>),
+}
+
+/// Bounded O(1) safe doubly-linked LRU cache keyed by `(hash, exact source)`.
 pub(crate) struct SheetCache {
     max_entries: usize,
     max_bytes: usize,
@@ -158,6 +192,7 @@ pub(crate) struct SheetCache {
     slots: Vec<LruSlot>,
     free_slots: Vec<usize>,
     buckets: FastMap<u64, Vec<usize>>,
+    works: Vec<Work>,
     head: Option<usize>,
     tail: Option<usize>,
     entries: usize,
@@ -180,6 +215,7 @@ impl SheetCache {
             slots: Vec::new(),
             free_slots: Vec::new(),
             buckets: FastMap::default(),
+            works: Vec::new(),
             head: None,
             tail: None,
             entries: 0,
@@ -203,28 +239,74 @@ impl SheetCache {
     fn find_slot(&self, hash: u64, css_text: &str) -> Option<usize> {
         self.buckets.get(&hash)?.iter().copied().find(|&idx| {
             let s = &self.slots[idx];
-            s.occupied && s.source.len() == css_text.len() && s.source.as_ref() == css_text
+            s.occupied && s.sheet.source.as_ref() == css_text
         })
     }
 
     /// Look up `css_text` in the LRU cache without parsing. Promotes hits to MRU.
-    fn lookup_existing(&mut self, hash: u64, css_text: &str) -> Option<Arc<ParsedStylesheet>> {
-        let found = self.find_slot(hash, css_text)?;
+    fn lookup_existing(
+        &mut self,
+        hash: u64,
+        css_text: &str,
+        session: &Session,
+    ) -> Option<Arc<ParsedStylesheet>> {
+        let found = self.find_slot(hash, css_text);
+        let Some(found) = found.filter(|&idx| self.slots[idx].is_open_to(session)) else {
+            self.misses += 1;
+            return None;
+        };
         self.move_to_front(found);
         self.hits += 1;
         Some(Arc::clone(&self.slots[found].sheet))
     }
 
-    /// Insert a newly parsed stylesheet, evicting LRU tail entries until within
-    /// `max_entries` and `max_bytes`.
-    fn insert_parsed(&mut self, hash: u64, css_text: &str, sheet: Arc<ParsedStylesheet>) {
-        if let Some(existing) = self.find_slot(hash, css_text) {
-            self.move_to_front(existing);
-            return;
+    /// Look up `css_text`, or join those who parse it for `session`.
+    fn find(&mut self, hash: u64, css_text: &str, session: &Session) -> Found {
+        if let Some(sheet) = self.lookup_existing(hash, css_text, session) {
+            return Found::Sheet(sheet);
         }
-        let entry_bytes = sheet.approx_bytes;
+        let mut works = self.works.iter();
+        let same = works.find(|work| work.hash == hash && work.session.ptr_eq(session));
+        let result = same.map(|work| Arc::clone(&work.result));
+        Found::Work(result.unwrap_or_else(|| {
+            let result = Arc::new(OnceLock::new());
+            self.works.push(Work {
+                hash,
+                session: session.clone(),
+                result: Arc::clone(&result),
+            });
+            result
+        }))
+    }
+
+    /// `sheet` is there. Nobody needs to wait for it any more.
+    fn finish(&mut self, sheet: Arc<ParsedStylesheet>, session: &Session) -> Arc<ParsedStylesheet> {
+        let hash = sheet.source_hash;
+        self.works
+            .retain(|work| work.hash != hash || !work.session.ptr_eq(session));
+        self.insert_parsed(sheet, session)
+    }
+
+    /// Keep a sheet that `session` has parsed, evicting LRU tail entries until
+    /// within `max_entries` and `max_bytes`. Returns the one that others have,
+    /// if there is one, so that it is in memory only once.
+    fn insert_parsed(
+        &mut self,
+        sheet: Arc<ParsedStylesheet>,
+        session: &Session,
+    ) -> Arc<ParsedStylesheet> {
+        let hash = sheet.source_hash;
+        if let Some(existing) = self.find_slot(hash, &sheet.source) {
+            self.move_to_front(existing);
+            let slot = &mut self.slots[existing];
+            if !slot.is_open_to(session) {
+                slot.sessions.push(session.clone());
+            }
+            return Arc::clone(&slot.sheet);
+        }
+        let entry_bytes = sheet.bytes;
         if self.max_entries == 0 || entry_bytes > self.max_single_bytes {
-            return;
+            return sheet;
         }
         while self.entries >= self.max_entries
             || (self.entries > 0 && self.total_bytes.saturating_add(entry_bytes) > self.max_bytes)
@@ -234,16 +316,14 @@ impl SheetCache {
             }
         }
         if self.total_bytes.saturating_add(entry_bytes) > self.max_bytes {
-            return;
+            return sheet;
         }
 
         let slot = LruSlot {
             prev: None,
             next: self.head,
-            hash,
-            source: css_text.into(),
-            sheet,
-            approx_bytes: entry_bytes,
+            sheet: Arc::clone(&sheet),
+            sessions: vec![session.clone()],
             occupied: true,
         };
         let idx = if let Some(free_idx) = self.free_slots.pop() {
@@ -264,21 +344,14 @@ impl SheetCache {
         self.buckets.entry(hash).or_default().push(idx);
         self.entries += 1;
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        sheet
     }
 
     #[cfg(test)]
-    pub(crate) fn get_or_parse(&mut self, css_text: &str) -> Arc<ParsedStylesheet> {
-        if css_text.trim().is_empty() {
-            return empty_parsed_stylesheet();
-        }
-        let hash = fnv1a_64(css_text.as_bytes());
-        if let Some(hit) = self.lookup_existing(hash, css_text) {
-            return hit;
-        }
-        self.misses += 1;
-        let parsed = parse_stylesheet_uncached(css_text, hash);
-        self.insert_parsed(hash, css_text, Arc::clone(&parsed));
-        parsed
+    fn get_or_parse(&mut self, css_text: &str, session: &Session) -> Arc<ParsedStylesheet> {
+        let hash = hash_of(css_text);
+        self.lookup_existing(hash, css_text, session)
+            .unwrap_or_else(|| self.insert_parsed(parse_stylesheet(css_text, hash), session))
     }
 
     fn move_to_front(&mut self, idx: usize) {
@@ -315,11 +388,12 @@ impl SheetCache {
         } else {
             self.head = None;
         }
-        let (hash, bytes) = (self.slots[idx].hash, self.slots[idx].approx_bytes);
+        let sheet = &self.slots[idx].sheet;
+        let (hash, bytes) = (sheet.source_hash, sheet.bytes);
         self.slots[idx].occupied = false;
         self.slots[idx].prev = None;
         self.slots[idx].next = None;
-        self.slots[idx].source = Box::from("");
+        self.slots[idx].sessions = Vec::new();
         self.slots[idx].sheet = empty_parsed_stylesheet();
         if let Some(bucket) = self.buckets.get_mut(&hash) {
             bucket.retain(|&i| i != idx);
@@ -350,9 +424,9 @@ fn empty_parsed_stylesheet() -> Arc<ParsedStylesheet> {
     static EMPTY: OnceLock<Arc<ParsedStylesheet>> = OnceLock::new();
     Arc::clone(EMPTY.get_or_init(|| {
         Arc::new(ParsedStylesheet {
-            source_hash: fnv1a_64(b""),
-            source_len: 0,
-            approx_bytes: 0,
+            source: Box::from(""),
+            source_hash: hash_of(""),
+            bytes: 0,
             items: Box::new([]),
             has_property_rules: false,
             flat_unconditional: Some(Arc::from([])),
@@ -362,24 +436,34 @@ fn empty_parsed_stylesheet() -> Arc<ParsedStylesheet> {
 
 /// Look up or parse `css_text` in the process-wide bounded LRU cache.
 ///
-/// Parses strictly **outside** the cache mutex so concurrent tabs never block
-/// each other during CSS tokenization/parsing.
+/// The cache is not locked while a page parses, so others can use it. If several
+/// tabs of a session need the same sheet at the same time, one of them parses it
+/// and the rest wait for that.
 pub(crate) fn get_or_parse_stylesheet(css_text: &str) -> Arc<ParsedStylesheet> {
     if css_text.trim().is_empty() {
         return empty_parsed_stylesheet();
     }
-    let hash = fnv1a_64(css_text.as_bytes());
-    if let Ok(mut guard) = global_cache().lock() {
-        if let Some(hit) = guard.lookup_existing(hash, css_text) {
-            return hit;
-        }
-        guard.misses += 1;
+    let hash = hash_of(css_text);
+    let session = with_fetch_client(HttpClient::session).unwrap_or_default();
+    let cache = || {
+        global_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    let found = cache().find(hash, css_text, &session);
+    let work = match found {
+        Found::Sheet(sheet) => return sheet,
+        Found::Work(work) => work,
+    };
+    let sheet = work.get_or_init(|| {
+        let sheet = parse_stylesheet(css_text, hash);
+        cache().finish(sheet, &session)
+    });
+    if *sheet.source == *css_text {
+        return Arc::clone(sheet);
     }
-    let parsed = parse_stylesheet_uncached(css_text, hash);
-    if let Ok(mut guard) = global_cache().lock() {
-        guard.insert_parsed(hash, css_text, Arc::clone(&parsed));
-    }
-    parsed
+    // Another text with the same hash.
+    parse_stylesheet(css_text, hash)
 }
 
 /// Snapshot process-wide stylesheet cache statistics (for diagnostics & tests).
@@ -387,232 +471,15 @@ pub fn global_sheet_cache_stats() -> SheetCacheStats {
     global_cache().lock().map(|g| g.stats()).unwrap_or_default()
 }
 
-/// 64-bit FNV-1a hash used for content-addressed stylesheet cache buckets.
-#[inline]
-pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
-struct ParseAcc {
-    has_conditional_or_layer: bool,
-    has_property_rules: bool,
-    approx_bytes: usize,
-}
-
-fn parse_rule_slice(
-    rules: &[Rule<'_>],
-    depth: usize,
-    acc: &mut ParseAcc,
-) -> Box<[ParsedSheetItem]> {
-    if depth > MAX_CSS_RULE_DEPTH {
-        return Box::new([]);
-    }
-    let mut items = Vec::with_capacity(rules.len());
-    for rule in rules {
-        match rule {
-            Rule::Qualified(qr) => {
-                let selector_str = component_values_to_css(&qr.prelude).trim().to_string();
-                if selector_str.is_empty() {
-                    continue;
-                }
-                let selectors =
-                    crate::css_selectors::parse_selector_list(&selector_str).unwrap_or_default();
-                let mut decls = Vec::with_capacity(qr.declarations.len());
-                let mut layout_decls = Vec::new();
-                let mut has_custom = false;
-                for d in &qr.declarations {
-                    let name = if d.name.starts_with("--") {
-                        has_custom = true;
-                        d.name.to_string()
-                    } else {
-                        d.name.to_ascii_lowercase()
-                    };
-                    let val = component_values_to_css(&d.value).trim().to_string();
-                    if let Some(compiled) = compile_layout_decl(&name, &val, d.important) {
-                        layout_decls.push(compiled);
-                    }
-                    acc.approx_bytes += name.len() + val.len() + 32;
-                    decls.push(ParsedDecl {
-                        name: name.into_boxed_str(),
-                        value: val.into_boxed_str(),
-                        important: d.important,
-                    });
-                }
-                acc.approx_bytes += selector_str.len() + selectors.len() * 64 + 96;
-                items.push(ParsedSheetItem::Style(Arc::new(ParsedStyleRule {
-                    selector_str: selector_str.into_boxed_str(),
-                    selectors,
-                    decls: decls.into_boxed_slice(),
-                    layout_decls: Arc::from(layout_decls),
-                    has_custom_props: has_custom,
-                })));
-            }
-            Rule::At(at) => {
-                if at.name.eq_ignore_ascii_case("media") {
-                    if let Some(Block::RuleList(inner)) = &at.block {
-                        acc.has_conditional_or_layer = true;
-                        let prelude = component_values_to_css(&at.prelude).trim().to_string();
-                        acc.approx_bytes += prelude.len() + 32;
-                        let nested = parse_rule_slice(inner, depth + 1, acc);
-                        items.push(ParsedSheetItem::Media {
-                            prelude: prelude.into_boxed_str(),
-                            items: nested,
-                        });
-                    }
-                } else if at.name.eq_ignore_ascii_case("supports") {
-                    if let Some(Block::RuleList(inner)) = &at.block {
-                        acc.has_conditional_or_layer = true;
-                        let prelude = component_values_to_css(&at.prelude).trim().to_string();
-                        acc.approx_bytes += prelude.len() + 32;
-                        let nested = parse_rule_slice(inner, depth + 1, acc);
-                        items.push(ParsedSheetItem::Supports {
-                            prelude: prelude.into_boxed_str(),
-                            items: nested,
-                        });
-                    }
-                } else if at.name.eq_ignore_ascii_case("layer") {
-                    let prelude = component_values_to_css(&at.prelude).trim().to_string();
-                    match &at.block {
-                        Some(Block::RuleList(inner)) if !prelude.contains(',') => {
-                            acc.has_conditional_or_layer = true;
-                            let name = (!prelude.is_empty()).then(|| prelude.into_boxed_str());
-                            let nested = parse_rule_slice(inner, depth + 1, acc);
-                            items.push(ParsedSheetItem::LayerBlock {
-                                name,
-                                items: nested,
-                            });
-                        }
-                        None => {
-                            let names: Vec<Box<str>> = prelude
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(Box::from)
-                                .collect();
-                            if !names.is_empty() {
-                                acc.has_conditional_or_layer = true;
-                                items.push(ParsedSheetItem::LayerStatement {
-                                    names: names.into_boxed_slice(),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                } else if at.name.eq_ignore_ascii_case("property")
-                    && let Some(def) = parse_at_property_def(at)
-                {
-                    acc.has_property_rules = true;
-                    acc.approx_bytes += def.name.len() + def.syntax.len() + 48;
-                    items.push(ParsedSheetItem::Property(def));
-                }
-            }
-        }
-    }
-    items.into_boxed_slice()
-}
-
-pub(crate) fn parse_stylesheet_uncached(css_text: &str, hash: u64) -> Arc<ParsedStylesheet> {
-    let (stylesheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
-    let mut acc = ParseAcc {
-        has_conditional_or_layer: false,
-        has_property_rules: false,
-        approx_bytes: css_text.len().saturating_mul(2) + 128,
-    };
-    let items = parse_rule_slice(&stylesheet.rules, 0, &mut acc);
-    let flat_unconditional = (!acc.has_conditional_or_layer).then(|| {
-        let flat: Vec<_> = items
-            .iter()
-            .filter_map(|i| match i {
-                ParsedSheetItem::Style(r) => Some(Arc::clone(r)),
-                _ => None,
-            })
-            .collect();
-        Arc::from(flat)
-    });
-    Arc::new(ParsedStylesheet {
-        source_hash: hash,
-        source_len: css_text.len(),
-        approx_bytes: acc.approx_bytes,
-        items,
-        has_property_rules: acc.has_property_rules,
-        flat_unconditional,
-    })
+/// The hash that the cache finds a sheet by. It need not be a strong one, as the
+/// texts are compared too.
+fn hash_of(css_text: &str) -> u64 {
+    FxBuildHasher.hash_one(css_text)
 }
 
 // ---------------------------------------------------------------------------
 // Document-wide CSS Cascading Level 5 `@layer` tree + `@media` evaluator
 // ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct LayerNode {
-    children: Vec<(Option<Box<str>>, usize)>,
-}
-
-/// Tree of cascade layers established in first-encounter document order.
-///
-/// Post-order DFS numbering produces exact CSS Cascading Level 5 §6.4.2 layer
-/// precedence: sub-layers sort before unlayered rules in their parent layer
-/// (`a.b < a`), and sibling layers sort in first-encounter order (`a < c`).
-struct LayerTree {
-    nodes: Vec<LayerNode>,
-}
-
-impl LayerTree {
-    fn new() -> Self {
-        Self {
-            nodes: vec![LayerNode::default()],
-        }
-    }
-
-    fn ensure_named_path(&mut self, parent: usize, dotted: &str) -> usize {
-        let mut cur = parent;
-        for seg in dotted.split('.').map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(&(_, child_idx)) = self.nodes[cur]
-                .children
-                .iter()
-                .find(|(name, _)| name.as_deref() == Some(seg))
-            {
-                cur = child_idx;
-            } else {
-                let child_idx = self.nodes.len();
-                self.nodes.push(LayerNode::default());
-                self.nodes[cur]
-                    .children
-                    .push((Some(Box::from(seg)), child_idx));
-                cur = child_idx;
-            }
-        }
-        cur
-    }
-
-    fn push_anonymous(&mut self, parent: usize) -> usize {
-        let child_idx = self.nodes.len();
-        self.nodes.push(LayerNode::default());
-        self.nodes[parent].children.push((None, child_idx));
-        child_idx
-    }
-
-    fn compute_ranks(&self) -> Vec<u32> {
-        let mut ranks = vec![UNLAYERED_RANK; self.nodes.len()];
-        let mut next_rank = 0u32;
-        fn dfs(tree: &LayerTree, idx: usize, ranks: &mut [u32], next_rank: &mut u32) {
-            for &(_, child) in &tree.nodes[idx].children {
-                dfs(tree, child, ranks, next_rank);
-            }
-            if idx != 0 {
-                ranks[idx] = *next_rank;
-                *next_rank = next_rank.saturating_add(1);
-            }
-        }
-        dfs(self, 0, &mut ranks, &mut next_rank);
-        ranks
-    }
-}
 
 struct SheetEvalCtx<'a> {
     media_env: &'a MediaEnv,
@@ -640,13 +507,13 @@ impl SheetEvalCtx<'_> {
                 }
                 ParsedSheetItem::LayerStatement { names } => {
                     for name in names.iter() {
-                        let _ = self.layer_tree.ensure_named_path(cur_layer, name);
+                        let _ = self.layer_tree.named(cur_layer, name);
                     }
                 }
                 ParsedSheetItem::LayerBlock { name, items } => {
                     let child = match name.as_deref() {
-                        Some(n) => self.layer_tree.ensure_named_path(cur_layer, n),
-                        None => self.layer_tree.push_anonymous(cur_layer),
+                        Some(n) => self.layer_tree.named(cur_layer, n),
+                        None => self.layer_tree.anonymous(cur_layer),
                     };
                     self.eval_items(items, child);
                 }
@@ -675,16 +542,16 @@ pub(crate) fn evaluate_document_sheets(
         {
             ctx.raw_rules.reserve(flat.len());
             for r in flat.iter() {
-                ctx.raw_rules.push((0, Arc::clone(r)));
+                ctx.raw_rules.push((LayerTree::ROOT, Arc::clone(r)));
             }
             continue;
         }
-        ctx.eval_items(&sheet.items, 0);
+        ctx.eval_items(&sheet.items, LayerTree::ROOT);
     }
 
-    let has_layers = ctx.layer_tree.nodes.len() > 1;
+    let has_layers = !ctx.layer_tree.is_empty();
     let ranks = if has_layers {
-        ctx.layer_tree.compute_ranks()
+        ctx.layer_tree.ranks()
     } else {
         Vec::new()
     };
@@ -709,7 +576,7 @@ pub(crate) fn evaluate_document_sheets(
 }
 
 /// Materialize legacy [`CachedRule`]s from cached [`ParsedStylesheet`]s for
-/// `DomState::cached_rules` compatibility (`innerText` / `offsetParent`).
+/// `DomState::cached_rules` compatibility.
 pub(crate) fn flatten_cached_rules_from_sheets(
     sheets: &[Arc<ParsedStylesheet>],
     media_env: &MediaEnv,
@@ -732,64 +599,5 @@ pub(crate) fn flatten_cached_rules_from_sheets(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lru_evicts_by_entry_count_and_promotes_hits() {
-        let mut cache = SheetCache::with_limits(2, 1024 * 1024, 1024 * 1024);
-        let a1 = cache.get_or_parse(".a { color: red; }");
-        let _b1 = cache.get_or_parse(".b { color: blue; }");
-        assert_eq!(cache.stats().entries, 2);
-        assert_eq!(cache.stats().misses, 2);
-
-        let a2 = cache.get_or_parse(".a { color: red; }");
-        assert!(Arc::ptr_eq(&a1, &a2));
-        assert_eq!(cache.stats().hits, 1);
-
-        let _c1 = cache.get_or_parse(".c { color: green; }");
-        assert_eq!(cache.stats().entries, 2);
-        assert_eq!(cache.stats().evictions, 1);
-
-        let a3 = cache.get_or_parse(".a { color: red; }");
-        assert!(Arc::ptr_eq(&a1, &a3));
-        assert_eq!(cache.stats().hits, 2);
-
-        let misses_before = cache.stats().misses;
-        let _b2 = cache.get_or_parse(".b { color: blue; }");
-        assert_eq!(cache.stats().misses, misses_before + 1);
-    }
-
-    #[test]
-    fn lru_enforces_byte_budget_and_skips_oversized_single_sheet() {
-        let mut cache = SheetCache::with_limits(64, 1500, 1000);
-        for i in 0..8 {
-            let css = format!(".s{i} {{ color: red; width: {}px; }}", i * 10);
-            let _ = cache.get_or_parse(&css);
-        }
-        assert!(cache.stats().bytes <= 1500);
-        assert!(cache.stats().entries < 8);
-        assert!(cache.stats().evictions >= 1);
-
-        let before = cache.stats();
-        let huge = format!(".big {{ content: \"{}\"; }}", "x".repeat(2000));
-        let parsed = cache.get_or_parse(&huge);
-        assert_eq!(parsed.items.len(), 1);
-        assert_eq!(cache.stats().entries, before.entries);
-        assert_eq!(cache.stats().evictions, before.evictions);
-    }
-
-    #[test]
-    fn layer_tree_post_order_matches_css_cascade_level_5() {
-        let mut tree = LayerTree::new();
-        let a = tree.ensure_named_path(0, "a");
-        let ab = tree.ensure_named_path(0, "a.b");
-        let ac = tree.ensure_named_path(0, "a.c");
-        let c = tree.ensure_named_path(0, "c");
-        let ranks = tree.compute_ranks();
-        assert!(ranks[ab] < ranks[ac]);
-        assert!(ranks[ac] < ranks[a]);
-        assert!(ranks[a] < ranks[c]);
-        assert!(ranks[c] < UNLAYERED_RANK);
-    }
-}
+#[path = "sheet_cache_tests.rs"]
+mod tests;

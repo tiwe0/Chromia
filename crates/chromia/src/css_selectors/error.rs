@@ -14,6 +14,9 @@ pub enum SelectorParseError {
     #[error("empty selector")]
     EmptySelector,
 
+    #[error("too many selectors in each other")]
+    NestedTooDeep,
+
     #[error("invalid An+B expression: {0}")]
     InvalidNth(String),
 

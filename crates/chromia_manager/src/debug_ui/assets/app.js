@@ -535,7 +535,7 @@ async function handleNavigate(event) {
   const inst = getSelected();
   if (!inst) return;
   const id = instIdOf(inst);
-  const body = { url: $('nav-url').value.trim() };
+  const body = { url: $('nav-url').value.trim(), include_html: false, include_text: false };
   const timeoutVal = Number($('nav-timeout').value);
   if (Number.isFinite(timeoutVal) && timeoutVal > 0) body.timeout_ms = Math.round(timeoutVal);
 

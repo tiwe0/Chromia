@@ -27,17 +27,23 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 
 ## V8 堆限制与启动快照
 
-### 单 Isolate V8 堆上限（`js_runtime/runtime.rs`）
+### 单 Isolate V8 堆上限（`js_runtime/heap.rs`）
 
 | 环境变量 | 默认值 | 说明 |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096`（4 GiB） | 单 Isolate V8 堆天花板（`DEFAULT_HEAP_MAX_MB`）。在小内存容器中可调低以快速失败避免被 OOM-Killer 击杀；重型多 GB SPA 可调高。 |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024`（1 GiB） | 初始 V8 虚拟地址预留（`DEFAULT_HEAP_INITIAL_MB`），减少重指纹脚本早期反复触发老生代压缩。会自动钳制不超过 `CHROMIA_HEAP_MAX_MB`。 |
+| `CHROMIA_HEAP_MAX_MB` | `2048` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面只停止它自己，其他页面不受影响。 |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | 第一次完整垃圾回收之前的堆大小（`DEFAULT_HEAP_INITIAL_MB`）。 |
+
+在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩，同一进程的所有堆共享 4 GB。新页面在创建堆之前就先占用自己的份额，因此同时打开的许多页面不会都看到同一块空闲空间。关闭方法与细节见[配置参考](../reference/configuration.md#v8-堆内存限制)。
+
+### 空闲页面（`host/idle.rs`）
+
+Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回收垃圾并归还栈中未使用的部分。每次只需几毫秒，页面内存再次增长后才会重复。当进程的所有堆合计超过 2 GB 时，页面不再等待这 2 秒。
 
 ### V8 158 启动快照（`js_runtime/snapshot.rs`）
 
 - **默认开启**（`should_use_snapshot() == true`），直接从预初始化快照恢复运行时状态，大幅降低冷启动开销。
-- 磁盘缓存以当前可执行文件大小 + 修改时间 + `(heap_initial, heap_max)` 为键自动失效（可用 `CHROMIA_SNAPSHOT_CACHE` 指定目录、`CHROMIA_NO_SNAPSHOT_CACHE` 关闭磁盘缓存，或用 `CHROMIA_NO_SNAPSHOT=1` / `CHROMIA_USE_SNAPSHOT=0` 关闭快照）。
+- 磁盘缓存以当前可执行文件大小 + 修改时间、Chromia 与 V8 版本和 op 表为键自动失效（可用 `CHROMIA_SNAPSHOT_CACHE` 指定目录、`CHROMIA_NO_SNAPSHOT_CACHE` 关闭磁盘缓存，或用 `CHROMIA_NO_SNAPSHOT=1` / `CHROMIA_USE_SNAPSHOT=0` 关闭快照）。
 
 ---
 
@@ -46,12 +52,12 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 `PagePool` 在单线程内复用已预热的 `Page` Isolate，跳过 Isolate 创建与初始化成本。每次借出页面前，`PagePool::acquire` 均会先执行 `page.reset_for_reuse()` 再调用 `page.reload_html(...)`。
 
 `webidl::reset_for_reuse` 会彻底清理上一文档留下的全部瞬态结构，防止常驻进程堆随导航次数增长：
-- 事件监听器、定时器/rAF/rIC 回调表（同时递增 `TimerRegistry.generation`）与孤儿 Worker 消息泵
+- 事件监听器、所有定时器、动画帧与空闲回调，以及孤儿 Worker 消息泵
 - `MutationObserver` / `ResizeObserver` / `IntersectionObserver` 注册表与 `Performance` 缓冲
 - DOM 包装器缓存、自定义元素注册表、CSSOM 计算样式缓存、`Selection` 与 `History`
 - `MediaSourceUrlRegistry` 与 realm `PRIV_MS_BLOB_URLS` 表、`FontFaceSet`、`Canvas`/`WebGL`/`WebGPU` 瞬态状态及 `humanize` 鼠标/悬停状态缓冲
 
-*提示*：`PagePool` 适用于常规内容抓取；遇到挑战页时建议使用冷启动 `Page::navigate`（或多标签 `InstanceManager`）。同时，`BrowserJsRuntime::drop` 与 `WorkerRuntimeGuard::drop` 在销毁 Isolate 前都会调用 `webidl::dispose_isolate_weak_slots` 安全注销弱引用。
+*提示*：`PagePool` 适用于常规内容抓取；遇到挑战页时建议使用冷启动 `Page::navigate`（或多标签 `InstanceManager`）。同时，`BrowserJsRuntime::drop` 与 `Worker::drop`（`worker_thread.rs`）在销毁 Isolate 前都会调用 `webidl::dispose_isolate_weak_slots` 安全注销弱引用。
 
 ---
 

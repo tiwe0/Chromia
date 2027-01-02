@@ -1,6 +1,10 @@
+//! Whether an element is one that a selector describes.
+
 use crate::css_selectors::ast::*;
+use crate::css_selectors::effort::Effort;
 use crate::css_selectors::element::Element;
 use crate::css_selectors::parser::parse_selector_list;
+use crate::css_selectors::relative::matches_has;
 
 /// Check if an element matches a selector.
 ///
@@ -8,11 +12,23 @@ use crate::css_selectors::parser::parse_selector_list;
 /// pseudo-element (e.g. `::before`, `::-webkit-datetime-edit`) never matches
 /// an element node and always returns `false`. Use [`matches_pseudo_selector`]
 /// when resolving `window.getComputedStyle(el, pseudoElt)`.
+///
+/// Nothing matches any more once the script that asks has to end.
 pub fn matches_selector<E: Element>(element: &E, selector: &Selector) -> bool {
-    // Components are stored right-to-left.
-    // Walk forward = matching from rightmost (the subject) toward the root.
-    let components = selector.components();
-    match_components(element, components, 0)
+    let effort = Effort::default();
+    matches_components(element, selector.components(), None, &effort) && effort.is_done()
+}
+
+/// Check if an element matches any selector in the list.
+pub fn matches_any<E: Element>(element: &E, selectors: &SelectorList) -> bool {
+    selectors.iter().any(|s| matches_selector(element, s))
+}
+
+/// The same as [`matches_any`], for a list within another selector.
+fn matches_one<E: Element>(element: &E, selectors: &SelectorList, effort: &Effort) -> bool {
+    selectors
+        .iter()
+        .any(|s| matches_components(element, s.components(), None, effort))
 }
 
 /// Returns `true` if `selector` contains any pseudo-element simple selector
@@ -40,16 +56,8 @@ pub fn normalize_pseudo_element_name(raw: &str) -> Option<String> {
         }
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix(':') {
-        let lower = rest.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "before" | "after" | "first-line" | "first-letter"
-        ) {
-            return Some(lower);
-        }
-    }
-    None
+    let lower = trimmed.strip_prefix(':')?.to_ascii_lowercase();
+    super::pseudo::needs_one_colon(&lower).then_some(lower)
 }
 
 /// Check if an element's pseudo-element (e.g. `"::before"`, `":before"`,
@@ -76,36 +84,25 @@ pub fn matches_pseudo_selector<E: Element>(
         return false;
     };
 
+    let effort = &Effort::default();
     let components = selector.components();
-    let mut i = 0;
+    let subject = compound_at(components, 0);
     let mut pseudo_count = 0usize;
-
-    while i < components.len() {
-        match &components[i] {
-            Component::Combinator(_) => break,
+    for simple in subject {
+        let fits = match simple {
             Component::Simple(SimpleSelector::PseudoElement(pe)) => {
                 pseudo_count += 1;
-                if pseudo_count > 1 || !pseudo_element_matches(pe, &target) {
-                    return false;
-                }
-                i += 1;
+                pseudo_element_matches(pe, &target)
             }
-            Component::Simple(simple) => {
-                if !matches_simple(element, simple) {
-                    return false;
-                }
-                i += 1;
-            }
+            _ => matches_simple(element, simple, effort),
+        };
+        if !fits {
+            return false;
         }
     }
-
-    if pseudo_count != 1 {
-        return false;
-    }
-    if i >= components.len() {
-        return true;
-    }
-    match_combinator(element, components, i)
+    pseudo_count == 1
+        && matches_rest(element, components, subject.len(), None, effort)
+        && effort.is_done()
 }
 
 fn is_valid_pseudo_ident(s: &str) -> bool {
@@ -124,7 +121,7 @@ fn pseudo_element_matches(pe: &PseudoElement, target_lower: &str) -> bool {
         PseudoElement::Placeholder => target_lower == "placeholder",
         PseudoElement::Selection => target_lower == "selection",
         PseudoElement::Custom(name) => name.eq_ignore_ascii_case(target_lower),
-        PseudoElement::Part(_) | PseudoElement::Slotted(_) => false,
+        PseudoElement::Part(_) | PseudoElement::Slotted(_) | PseudoElement::Function(_) => false,
     }
 }
 
@@ -134,8 +131,7 @@ pub fn query_selector<E: Element>(
     selector_str: &str,
 ) -> Result<Option<E>, crate::css_selectors::error::SelectorParseError> {
     let selectors = parse_selector_list(selector_str)?;
-    let scoped = root.with_self_as_scope();
-    Ok(find_first(&scoped, &selectors))
+    Ok(matching_below(root, &selectors).next())
 }
 
 /// Query all matching elements (depth-first pre-order).
@@ -144,252 +140,190 @@ pub fn query_selector_all<E: Element>(
     selector_str: &str,
 ) -> Result<Vec<E>, crate::css_selectors::error::SelectorParseError> {
     let selectors = parse_selector_list(selector_str)?;
-    let scoped = root.with_self_as_scope();
-    let mut results = Vec::new();
-    find_all(&scoped, &selectors, &mut results);
-    Ok(results)
+    Ok(matching_below(root, &selectors).collect())
 }
 
-fn find_first<E: Element>(root: &E, selectors: &SelectorList) -> Option<E> {
-    // Check children recursively
-    for child in root.child_elements() {
-        if matches_any(&child, selectors) {
-            return Some(child);
-        }
-        if let Some(found) = find_first(&child, selectors) {
-            return Some(found);
-        }
-    }
-    None
+/// The elements below `root` that one of `selectors` describes, in tree order.
+fn matching_below<E: Element>(root: &E, selectors: &SelectorList) -> impl Iterator<Item = E> {
+    let children = |parent: &E| parent.child_elements().into_iter().rev();
+    let mut left: Vec<E> = children(&root.with_self_as_scope()).collect();
+    let in_tree_order = std::iter::from_fn(move || {
+        let next = left.pop()?;
+        left.extend(children(&next));
+        Some(next)
+    });
+    in_tree_order.filter(|element| matches_any(element, selectors))
 }
 
-fn find_all<E: Element>(root: &E, selectors: &SelectorList, results: &mut Vec<E>) {
-    for child in root.child_elements() {
-        if matches_any(&child, selectors) {
-            results.push(child.clone());
-        }
-        find_all(&child, selectors, results);
-    }
+/// The element whose `:has()` holds a selector, and how that refers to it.
+pub(super) type Anchor<'e, E> = (Combinator, &'e E);
+
+/// The compound selector that begins at `place`.
+fn compound_at(components: &[Component], place: usize) -> &[Component] {
+    let rest = &components[place..];
+    let is_combinator = |component: &Component| matches!(component, Component::Combinator(_));
+    let end = rest.iter().position(is_combinator);
+    &rest[..end.unwrap_or(rest.len())]
 }
 
-/// Check if an element matches any selector in the list.
-pub fn matches_any<E: Element>(element: &E, selectors: &SelectorList) -> bool {
-    selectors.iter().any(|s| matches_selector(element, s))
-}
-
-/// Core matching: walk the components array (right-to-left order).
-fn match_components<E: Element>(element: &E, components: &[Component], pos: usize) -> bool {
-    match_components_with_anchor(element, components, pos, None)
-}
-
-/// Core right-to-left matcher with optional `:has()` relative-selector anchor
-/// boundary `(rel_combinator, anchor)`.
-///
-/// Within each compound, cheap local simple selectors are evaluated first,
-/// followed by ancestor/sibling combinators (or the `:has()` anchor boundary),
-/// and only then expensive compound pseudo-classes (`:has(...)`, or
-/// `:not(...)`/`:is(...)`/`:where(...)` containing combinators or `:has(...)`).
-/// Because compound matching is a pure conjunction, deferring expensive
-/// pseudo-classes preserves exact CSS semantics while short-circuiting whenever
-/// a parent or ancestor combinator fails.
-fn match_components_with_anchor<E: Element>(
+/// Whether a selector with these `components`, which go from right to left,
+/// describes `element`. With an `anchor`, it must be to the left of all.
+pub(super) fn matches_components<E: Element>(
     element: &E,
     components: &[Component],
-    pos: usize,
-    anchor_req: Option<(Combinator, &E)>,
+    anchor: Option<Anchor<'_, E>>,
+    effort: &Effort,
 ) -> bool {
-    let mut i = pos;
-    let mut has_deferred = false;
-
-    while i < components.len() {
-        match &components[i] {
-            Component::Combinator(_) => break,
-            Component::Simple(simple) if is_deferred_simple(simple) => {
-                has_deferred = true;
-                i += 1;
-            }
-            Component::Simple(simple) => {
-                if !matches_simple(element, simple) {
-                    return false;
-                }
-                i += 1;
-            }
-        }
-    }
-
-    let rest_ok = if i < components.len() {
-        match_combinator_with_anchor(element, components, i, anchor_req)
-    } else if let Some((rel_comb, anchor)) = anchor_req {
-        matches_anchor_boundary(element, rel_comb, anchor)
-    } else {
-        true
-    };
-    if !rest_ok {
+    if effort.is_over() {
         return false;
     }
+    let subject = compound_at(components, 0);
+    matches_itself(element, subject, effort)
+        && matches_rest(element, components, subject.len(), anchor, effort)
+        && matches_others(element, subject, effort)
+}
 
-    if has_deferred {
-        for comp in &components[pos..i] {
-            if let Component::Simple(simple) = comp
-                && is_deferred_simple(simple)
-                && !matches_simple(element, simple)
-            {
+/// Whether `element` is as `compound` says, without what that says about other
+/// elements, such as `:has()`. To look for those takes longer, and mostly it is
+/// known before that the element is another one.
+fn matches_itself<E: Element>(element: &E, compound: &[Component], effort: &Effort) -> bool {
+    let of_itself = |simple: &&Component| !is_costly_simple(simple);
+    let mut simple = compound.iter().filter(of_itself);
+    simple.all(|simple| matches_simple(element, simple, effort))
+}
+
+/// Whether the other elements are as `compound` says.
+fn matches_others<E: Element>(element: &E, compound: &[Component], effort: &Effort) -> bool {
+    let mut costly = compound.iter().filter(|simple| is_costly_simple(simple));
+    costly.all(|simple| matches_simple(element, simple, effort))
+}
+
+/// Whether `simple` looks at other elements than one.
+fn is_costly_simple(simple: &Component) -> bool {
+    let Component::Simple(SimpleSelector::PseudoClass(class)) = simple else {
+        return false;
+    };
+    match class {
+        PseudoClass::Has(_) => true,
+        PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+            let mut components = list.iter().flat_map(Selector::components);
+            components.any(|c| matches!(c, Component::Combinator(_)) || is_costly_simple(c))
+        }
+        _ => false,
+    }
+}
+
+/// An element that was tried for the compound selector at `place`, which
+/// another one may fit instead.
+struct Tried<E> {
+    element: E,
+    place: usize,
+}
+
+/// Whether what stands to the left of a compound selector fits too. `place` is
+/// where it ends, and `element` what it describes.
+///
+/// Goes from element to element without ever looking back, as an element that
+/// is further away has no ancestors and no siblings before it that a closer one
+/// does not have. So only the last ancestor and the last sibling that were
+/// tried count: if `b` in `a b c` fits and no `a` is above it, then no other `b`
+/// helps. Without this, a few words more in a selector could keep a page busy
+/// for ever.
+fn matches_rest<E: Element>(
+    element: &E,
+    components: &[Component],
+    place: usize,
+    anchor: Option<Anchor<'_, E>>,
+    effort: &Effort,
+) -> bool {
+    // Nothing that is above the anchor and its siblings can count.
+    let top = anchor.and_then(|(combinator, anchor)| match combinator {
+        Combinator::Child | Combinator::Descendant => Some(anchor.clone()),
+        Combinator::NextSibling | Combinator::SubsequentSibling => anchor.parent_element(),
+    });
+    let parent_of = |element: &E| match &top {
+        Some(top) if top.same_element(element) => None,
+        _ => element.parent_element(),
+    };
+    // The anchor stands behind all others, with its own combinator.
+    let combinator_at = |place: usize| match components.get(place) {
+        Some(Component::Combinator(combinator)) => Some(*combinator),
+        _ if place == components.len() => anchor.map(|(combinator, _)| combinator),
+        _ => None,
+    };
+
+    let mut element = element.clone();
+    let mut place = place;
+    let mut ancestor: Option<Tried<E>> = None;
+    let mut sibling: Option<Tried<E>> = None;
+    while let Some(combinator) = combinator_at(place) {
+        place += 1;
+        let mut next = match combinator {
+            Combinator::Child | Combinator::Descendant => {
+                // All siblings have the same ancestors.
+                sibling = None;
+                parent_of(&element)
+            }
+            Combinator::NextSibling | Combinator::SubsequentSibling => {
+                element.prev_sibling_element()
+            }
+        };
+        loop {
+            if effort.is_over() {
                 return false;
             }
+            if let Some(found) = next {
+                let tried = || Tried {
+                    element: found.clone(),
+                    place,
+                };
+                match combinator_at(place - 1) {
+                    Some(Combinator::Descendant) => ancestor = Some(tried()),
+                    Some(Combinator::SubsequentSibling) => sibling = Some(tried()),
+                    _ => {}
+                }
+                let end = match (components.get(place..), anchor) {
+                    (Some(_), _) => {
+                        let compound = compound_at(components, place);
+                        let fits = matches_itself(&found, compound, effort)
+                            && matches_others(&found, compound, effort);
+                        fits.then_some(place + compound.len())
+                    }
+                    (None, Some((_, anchor))) => anchor.same_element(&found).then_some(place),
+                    (None, None) => None,
+                };
+                if let Some(end) = end {
+                    element = found;
+                    place = end;
+                    break;
+                }
+            }
+            next = if let Some(last) = sibling.take() {
+                place = last.place;
+                last.element.prev_sibling_element()
+            } else if let Some(last) = ancestor.take() {
+                place = last.place;
+                parent_of(&last.element)
+            } else {
+                return false;
+            };
         }
     }
-
     true
 }
 
-fn is_deferred_simple(simple: &SimpleSelector) -> bool {
-    let SimpleSelector::PseudoClass(pc) = simple else {
+fn matches_simple<E: Element>(element: &E, simple: &Component, effort: &Effort) -> bool {
+    let Component::Simple(simple) = simple else {
         return false;
     };
-    match pc {
-        PseudoClass::Has(_) => true,
-        PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
-            list.iter().any(selector_is_expensive)
-        }
-        _ => false,
-    }
-}
-
-fn selector_is_expensive(sel: &Selector) -> bool {
-    sel.components().iter().any(|c| match c {
-        Component::Combinator(_) => true,
-        Component::Simple(SimpleSelector::PseudoClass(pc)) => match pc {
-            PseudoClass::Has(_) => true,
-            PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => {
-                l.iter().any(selector_is_expensive)
-            }
-            _ => false,
-        },
-        _ => false,
-    })
-}
-
-fn match_combinator<E: Element>(element: &E, components: &[Component], pos: usize) -> bool {
-    match_combinator_with_anchor(element, components, pos, None)
-}
-
-fn match_combinator_with_anchor<E: Element>(
-    element: &E,
-    components: &[Component],
-    pos: usize,
-    anchor_req: Option<(Combinator, &E)>,
-) -> bool {
-    let combinator = match &components[pos] {
-        Component::Combinator(c) => *c,
-        _ => return false,
-    };
-    let next = pos + 1;
-
-    // Match the rest against the appropriate relative element.
-    match combinator {
-        Combinator::Child => {
-            if let Some(parent) = element.parent_element() {
-                if let Some((Combinator::Child | Combinator::Descendant, anchor)) = anchor_req
-                    && parent.same_element(anchor)
-                {
-                    return false;
-                }
-                match_components_with_anchor(&parent, components, next, anchor_req)
-            } else {
-                false
-            }
-        }
-        Combinator::Descendant => {
-            let mut ancestor = element.parent_element();
-            while let Some(anc) = ancestor {
-                if let Some((Combinator::Child | Combinator::Descendant, anchor)) = anchor_req
-                    && anc.same_element(anchor)
-                {
-                    break;
-                }
-                if match_components_with_anchor(&anc, components, next, anchor_req) {
-                    return true;
-                }
-                ancestor = anc.parent_element();
-            }
-            false
-        }
-        Combinator::NextSibling => {
-            if let Some(prev) = element.prev_sibling_element() {
-                if let Some((Combinator::NextSibling | Combinator::SubsequentSibling, anchor)) =
-                    anchor_req
-                    && prev.same_element(anchor)
-                {
-                    return false;
-                }
-                match_components_with_anchor(&prev, components, next, anchor_req)
-            } else {
-                false
-            }
-        }
-        Combinator::SubsequentSibling => {
-            let mut prev = element.prev_sibling_element();
-            while let Some(sib) = prev {
-                if let Some((Combinator::NextSibling | Combinator::SubsequentSibling, anchor)) =
-                    anchor_req
-                    && sib.same_element(anchor)
-                {
-                    break;
-                }
-                if match_components_with_anchor(&sib, components, next, anchor_req) {
-                    return true;
-                }
-                prev = sib.prev_sibling_element();
-            }
-            false
-        }
-    }
-}
-
-fn matches_anchor_boundary<E: Element>(element: &E, rel_comb: Combinator, anchor: &E) -> bool {
-    match rel_comb {
-        Combinator::Child => element
-            .parent_element()
-            .is_some_and(|p| p.same_element(anchor)),
-        Combinator::Descendant => {
-            let mut anc = element.parent_element();
-            while let Some(p) = anc {
-                if p.same_element(anchor) {
-                    return true;
-                }
-                anc = p.parent_element();
-            }
-            false
-        }
-        Combinator::NextSibling => element
-            .prev_sibling_element()
-            .is_some_and(|s| s.same_element(anchor)),
-        Combinator::SubsequentSibling => {
-            let mut sib = element.prev_sibling_element();
-            while let Some(s) = sib {
-                if s.same_element(anchor) {
-                    return true;
-                }
-                sib = s.prev_sibling_element();
-            }
-            false
-        }
-    }
-}
-
-fn matches_simple<E: Element>(element: &E, simple: &SimpleSelector) -> bool {
     match simple {
-        SimpleSelector::Type(name) => element.local_name().eq_ignore_ascii_case(name),
+        SimpleSelector::Type(name) => element.is_named(name),
         SimpleSelector::Universal => true,
+        SimpleSelector::NoNamespace => element.namespace() == Some(""),
         SimpleSelector::Id(id) => element.id().is_some_and(|eid| eid == id),
         SimpleSelector::Class(class) => element.has_class(class),
-        SimpleSelector::Attribute {
-            name,
-            operator,
-            value,
-            case_sensitivity,
-        } => match_attribute(element, name, operator, value, case_sensitivity),
-        SimpleSelector::PseudoClass(pc) => matches_pseudo_class(element, pc),
+        SimpleSelector::Attribute(attribute) => matches_attribute(element, attribute),
+        SimpleSelector::PseudoClass(pc) => matches_pseudo_class(element, pc, effort),
         SimpleSelector::PseudoElement(_) => {
             // Per W3C Selectors Level 4 & DOM Standard, selectors containing a
             // pseudo-element never match element nodes (`querySelectorAll`,
@@ -397,91 +331,24 @@ fn matches_simple<E: Element>(element: &E, simple: &SimpleSelector) -> bool {
             // matched explicitly via `matches_pseudo_selector`.
             false
         }
-        SimpleSelector::Nesting => {
-            // `&` in matching context: depends on outer context.
-            // For standalone matching, treat as universal.
-            true
-        }
+        // Outside of other rules, `&` is the same as `:scope`.
+        SimpleSelector::Nesting => element.is_scope(),
     }
 }
 
-fn match_attribute<E: Element>(
-    element: &E,
-    name: &str,
-    operator: &Option<AttributeOperator>,
-    value: &Option<String>,
-    case_sensitivity: &CaseSensitivity,
-) -> bool {
-    match operator {
-        None => element.has_attribute(name),
-        Some(op) => {
-            let attr_val = match element.attribute_value(name) {
-                Some(v) => v,
-                None => return false,
-            };
-            let expected = match value {
-                Some(v) => v.as_str(),
-                None => return false,
-            };
-
-            let ci = matches!(case_sensitivity, CaseSensitivity::CaseInsensitive);
-
-            match op {
-                AttributeOperator::Exact => str_eq(attr_val, expected, ci),
-                AttributeOperator::Includes => attr_val
-                    .split_whitespace()
-                    .any(|word| str_eq(word, expected, ci)),
-                AttributeOperator::DashMatch => {
-                    str_eq(attr_val, expected, ci)
-                        || (if ci {
-                            attr_val
-                                .to_ascii_lowercase()
-                                .starts_with(&format!("{}-", expected.to_ascii_lowercase()))
-                        } else {
-                            attr_val.starts_with(&format!("{}-", expected))
-                        })
-                }
-                AttributeOperator::Prefix => {
-                    if ci {
-                        attr_val
-                            .to_ascii_lowercase()
-                            .starts_with(&expected.to_ascii_lowercase())
-                    } else {
-                        attr_val.starts_with(expected)
-                    }
-                }
-                AttributeOperator::Suffix => {
-                    if ci {
-                        attr_val
-                            .to_ascii_lowercase()
-                            .ends_with(&expected.to_ascii_lowercase())
-                    } else {
-                        attr_val.ends_with(expected)
-                    }
-                }
-                AttributeOperator::Substring => {
-                    if ci {
-                        attr_val
-                            .to_ascii_lowercase()
-                            .contains(&expected.to_ascii_lowercase())
-                    } else {
-                        attr_val.contains(expected)
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn str_eq(a: &str, b: &str, case_insensitive: bool) -> bool {
-    if case_insensitive {
-        a.eq_ignore_ascii_case(b)
+fn matches_attribute<E: Element>(element: &E, selector: &AttributeSelector) -> bool {
+    let fits = |own: &str| match &selector.value {
+        Some(value) => value.fits(own, element.is_in_html()),
+        None => true,
+    };
+    if selector.any_namespace {
+        element.has_attribute_with(&selector.name, fits)
     } else {
-        a == b
+        element.attribute_value(&selector.name).is_some_and(fits)
     }
 }
 
-fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
+fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass, effort: &Effort) -> bool {
     match pc {
         PseudoClass::Hover => element.is_hover(),
         PseudoClass::Active => element.is_active(),
@@ -532,235 +399,60 @@ fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
             !has_sibling_of_same_type(element, false) && !has_sibling_of_same_type(element, true)
         }
 
-        PseudoClass::NthChild(nth, of_sel) => {
-            let index = match of_sel {
-                None => element.sibling_index(),
-                Some(sel_list) => nth_of_index(element, sel_list, false),
-            };
-            nth.matches(index)
-        }
-        PseudoClass::NthLastChild(nth, of_sel) => {
-            let index = match of_sel {
-                None => element.sibling_index_from_end(),
-                Some(sel_list) => nth_of_index(element, sel_list, true),
-            };
-            nth.matches(index)
-        }
+        PseudoClass::NthChild(nth, None) => nth.matches(element.sibling_index()),
+        PseudoClass::NthLastChild(nth, None) => nth.matches(element.sibling_index_from_end()),
+        PseudoClass::NthChild(nth, Some(of)) => effort.once(element, pc, || {
+            matches_one(element, of, effort) && nth.matches(index_among(element, of, false, effort))
+        }),
+        PseudoClass::NthLastChild(nth, Some(of)) => effort.once(element, pc, || {
+            matches_one(element, of, effort) && nth.matches(index_among(element, of, true, effort))
+        }),
         PseudoClass::NthOfType(nth) => nth.matches(element.sibling_type_index()),
         PseudoClass::NthLastOfType(nth) => nth.matches(element.sibling_type_index_from_end()),
 
-        PseudoClass::Lang(langs) => {
-            if let Some(el_lang) = element.lang() {
-                langs.iter().any(|l| {
-                    el_lang.eq_ignore_ascii_case(l)
-                        || el_lang
-                            .to_ascii_lowercase()
-                            .starts_with(&format!("{}-", l.to_ascii_lowercase()))
-                })
-            } else {
-                false
-            }
+        PseudoClass::Lang(wanted) => element.lang().is_some_and(|lang| {
+            lang.get(..wanted.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(wanted))
+                && matches!(lang.as_bytes().get(wanted.len()), None | Some(b'-'))
+        }),
+        PseudoClass::Dir(direction) => element.is_rtl() == (*direction == Direction::Rtl),
+
+        PseudoClass::Is(list) | PseudoClass::Where(list) => {
+            effort.once(element, pc, || matches_one(element, list, effort))
         }
+        PseudoClass::Not(list) => !effort.once(element, pc, || matches_one(element, list, effort)),
 
-        PseudoClass::Is(list) | PseudoClass::Where(list) => matches_any(element, list),
-        PseudoClass::Not(list) => !matches_any(element, list),
-
-        PseudoClass::Has(relatives) => matches_has(element, relatives),
+        PseudoClass::Has(relatives) => {
+            effort.once(element, pc, || matches_has(element, relatives, effort))
+        }
+        PseudoClass::Never => false,
     }
 }
 
 fn has_sibling_of_same_type<E: Element>(element: &E, forward: bool) -> bool {
-    let name = element.local_name();
-    let mut sib = if forward {
-        element.next_sibling_element()
+    let step = if forward {
+        E::next_sibling_element
     } else {
-        element.prev_sibling_element()
+        E::prev_sibling_element
     };
-    while let Some(s) = sib {
-        if s.local_name().eq_ignore_ascii_case(name) {
-            return true;
-        }
-        sib = if forward {
-            s.next_sibling_element()
-        } else {
-            s.prev_sibling_element()
-        };
-    }
-    false
+    std::iter::successors(step(element), step).any(|sibling| element.is_same_type(&sibling))
 }
 
-fn nth_of_index<E: Element>(element: &E, sel_list: &SelectorList, from_end: bool) -> i32 {
-    let mut index = 1;
-    let sib_fn = if from_end {
-        Element::next_sibling_element
+/// The place of `element`, counted from 1, among those of its siblings that
+/// `selectors` describe.
+fn index_among<E: Element>(
+    element: &E,
+    selectors: &SelectorList,
+    from_end: bool,
+    effort: &Effort,
+) -> i32 {
+    let step = if from_end {
+        E::next_sibling_element
     } else {
-        Element::prev_sibling_element
+        E::prev_sibling_element
     };
-    let mut sib = sib_fn(element);
-    while let Some(s) = sib {
-        if matches_any(&s, sel_list) {
-            index += 1;
-        }
-        sib = sib_fn(&s);
-    }
-    index
-}
-
-fn matches_has<E: Element>(anchor: &E, relatives: &[RelativeSelector]) -> bool {
-    relatives
-        .iter()
-        .any(|rel| matches_relative_selector(anchor, rel))
-}
-
-/// Evaluate a CSS Selectors Level 4 relative selector inside `:has(...)`
-/// without heap-allocating intermediate child vectors.
-fn matches_relative_selector<E: Element>(anchor: &E, rel: &RelativeSelector) -> bool {
-    let comps = rel.selector.components();
-    if comps.is_empty() {
-        return false;
-    }
-    let mut has_vertical = false;
-    let mut has_sibling = false;
-    for c in comps {
-        match c {
-            Component::Combinator(Combinator::Child | Combinator::Descendant) => {
-                has_vertical = true;
-            }
-            Component::Combinator(Combinator::NextSibling | Combinator::SubsequentSibling) => {
-                has_sibling = true;
-            }
-            _ => {}
-        }
-    }
-    let has_combinators = has_vertical || has_sibling;
-    let rel_comb = rel.combinator.unwrap_or(Combinator::Descendant);
-
-    match rel_comb {
-        Combinator::Child => {
-            if !has_vertical {
-                let req = has_combinators.then_some((Combinator::Child, anchor));
-                let mut cur = anchor.first_child_element();
-                while let Some(child) = cur {
-                    if match_components_with_anchor(&child, comps, 0, req) {
-                        return true;
-                    }
-                    cur = child.next_sibling_element();
-                }
-                false
-            } else {
-                visit_descendants(anchor, |desc| {
-                    match_components_with_anchor(desc, comps, 0, Some((Combinator::Child, anchor)))
-                })
-            }
-        }
-        Combinator::NextSibling => {
-            if !has_combinators {
-                anchor
-                    .next_sibling_element()
-                    .is_some_and(|sib| match_components_with_anchor(&sib, comps, 0, None))
-            } else if !has_vertical {
-                let mut cur = anchor.next_sibling_element();
-                while let Some(sib) = cur {
-                    if match_components_with_anchor(
-                        &sib,
-                        comps,
-                        0,
-                        Some((Combinator::NextSibling, anchor)),
-                    ) {
-                        return true;
-                    }
-                    cur = sib.next_sibling_element();
-                }
-                false
-            } else if !has_sibling {
-                anchor.next_sibling_element().is_some_and(|sib| {
-                    visit_descendants(&sib, |desc| {
-                        match_components_with_anchor(
-                            desc,
-                            comps,
-                            0,
-                            Some((Combinator::NextSibling, anchor)),
-                        )
-                    })
-                })
-            } else {
-                let mut cur = anchor.next_sibling_element();
-                while let Some(sib) = cur {
-                    if visit_descendants(&sib, |desc| {
-                        match_components_with_anchor(
-                            desc,
-                            comps,
-                            0,
-                            Some((Combinator::NextSibling, anchor)),
-                        )
-                    }) {
-                        return true;
-                    }
-                    cur = sib.next_sibling_element();
-                }
-                false
-            }
-        }
-        Combinator::SubsequentSibling => {
-            let req = has_combinators.then_some((Combinator::SubsequentSibling, anchor));
-            let mut cur = anchor.next_sibling_element();
-            while let Some(sib) = cur {
-                if !has_vertical {
-                    if match_components_with_anchor(&sib, comps, 0, req) {
-                        return true;
-                    }
-                } else if visit_descendants(&sib, |desc| {
-                    match_components_with_anchor(
-                        desc,
-                        comps,
-                        0,
-                        Some((Combinator::SubsequentSibling, anchor)),
-                    )
-                }) {
-                    return true;
-                }
-                cur = sib.next_sibling_element();
-            }
-            false
-        }
-        Combinator::Descendant => {
-            let req = has_combinators.then_some((Combinator::Descendant, anchor));
-            visit_descendants(anchor, |desc| {
-                match_components_with_anchor(desc, comps, 0, req)
-            })
-        }
-    }
-}
-
-/// Zero-allocation iterative pre-order traversal over all descendant elements
-/// of `root`, short-circuiting as soon as `f` returns `true`.
-fn visit_descendants<E: Element>(root: &E, mut f: impl FnMut(&E) -> bool) -> bool {
-    let Some(mut cur) = root.first_child_element() else {
-        return false;
-    };
-    let mut depth: usize = 1;
-    loop {
-        if f(&cur) {
-            return true;
-        }
-        if let Some(child) = cur.first_child_element() {
-            cur = child;
-            depth += 1;
-            continue;
-        }
-        loop {
-            if let Some(next) = cur.next_sibling_element() {
-                cur = next;
-                break;
-            }
-            depth -= 1;
-            if depth == 0 {
-                return false;
-            }
-            match cur.parent_element() {
-                Some(parent) => cur = parent,
-                None => return false,
-            }
-        }
-    }
+    let others = std::iter::successors(step(element), step);
+    1 + others
+        .filter(|sibling| matches_one(sibling, selectors, effort))
+        .count() as i32
 }

@@ -1,0 +1,103 @@
+{
+  "frame: innerHTML": [
+    "constructor",
+    "connected",
+    "disconnected"
+  ],
+  "frame: createElement": [
+    "constructor",
+    "connected",
+    "disconnected"
+  ],
+  "frame: before they are defined": [
+    "constructor",
+    "connected",
+    "disconnected"
+  ],
+  "frame: moveBefore": [
+    "constructor",
+    "connected",
+    "disconnected",
+    "connected",
+    "disconnected"
+  ],
+  "append(element, text) in another document": [
+    true,
+    []
+  ],
+  "prepend(element, text) in another document": [
+    true,
+    []
+  ],
+  "replaceChildren(element, text) in another document": [
+    true,
+    []
+  ],
+  "before(element, text) in another document": [
+    true,
+    []
+  ],
+  "append(element, text) in the page": [
+    true,
+    [
+      "other -> page"
+    ]
+  ],
+  "append(text, element, document) fails": [
+    true,
+    []
+  ],
+  "out of a fragment of a frame": [
+    [
+      true,
+      true
+    ],
+    []
+  ],
+  "out of a tree of another document": [
+    true,
+    []
+  ],
+  "innerHTML of a node of a frame": [
+    false,
+    []
+  ],
+  "xml [data-x]": null,
+  "xml [data-X]": "p",
+  "xml [DATA-X]": null,
+  "xml [title]": null,
+  "xml [Title]": "p",
+  "xml [viewbox]": null,
+  "xml [viewBox]": "s",
+  "xml [camel]": null,
+  "xml [Camel]": null,
+  "xml lineargradient": null,
+  "xml linearGradient": "g",
+  "xml P": null,
+  "xml p": "p",
+  "xml #one": null,
+  "xml .c1": null,
+  "xml [id=one]": null,
+  "xml [ID=one]": "p",
+  "xml getElementById": false,
+  "xml getElementsByClassName": 0,
+  "html [data-x]": "p",
+  "html [data-X]": "p",
+  "html [DATA-X]": "p",
+  "html [title]": "p",
+  "html [Title]": "p",
+  "html [viewbox]": "s",
+  "html [viewBox]": "s",
+  "html [camel]": null,
+  "html [Camel]": null,
+  "html lineargradient": "g",
+  "html linearGradient": "g",
+  "html P": "p",
+  "html p": "p",
+  "html #one": "one",
+  "html .c1": "one",
+  "html [id=one]": "one",
+  "html [ID=one]": "one",
+  "html getElementById": true,
+  "html getElementsByClassName": 1
+}

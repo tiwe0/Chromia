@@ -14,6 +14,28 @@ fn attr(name: &str, value: &str) -> Attribute {
     }
 }
 
+/// A page may be larger than what the layout has time for. It is laid out as far
+/// as the time goes then, and a query still gets an answer.
+#[test]
+fn a_page_of_more_than_100_000_elements_has_a_layout() {
+    let mut dom = Dom::new();
+    let html = dom.create_element(QualName::new("html"), vec![]);
+    dom.append_child(NodeId::DOCUMENT, html);
+    let body = dom.create_element(QualName::new("body"), vec![]);
+    dom.append_child(html, body);
+    let mut first = None;
+    for _ in 0..150_000 {
+        let item = dom.create_element(QualName::new("li"), vec![attr("style", "height: 10px")]);
+        dom.append_child(body, item);
+        first.get_or_insert(item);
+    }
+
+    let mut engine = LayoutEngine::new(Viewport::new(1920.0, 1080.0));
+    engine.compute(&dom);
+    let rect = engine.get_bounding_rect(&dom, first.expect("the first item"));
+    assert!(rect.width > 0.0 && rect.height > 0.0, "{rect:?}");
+}
+
 /// Build a 30-level nested alternating `display: flex` column/row tree with
 /// `flex-wrap`, `flex-shrink`, `min-width: 0`, `min-height: 0`, padding, and
 /// text leaves — the exact shape that triggers exponential cache-slot thrashing
@@ -160,4 +182,35 @@ async fn x_like_nested_flex_timeline_get_bounding_client_rect_stays_fast() {
     assert_eq!(parsed["count"], 12);
     assert!(parsed["leafW"].as_f64().unwrap_or(0.0) > 0.0);
     assert!(parsed["leafH"].as_f64().unwrap_or(0.0) > 0.0);
+}
+
+/// Neither the depth nor the size of a page ends the process or hides a part of
+/// the page.
+#[tokio::test]
+async fn deep_and_large_pages() {
+    let html = "<!DOCTYPE html><html><body></body></html>";
+    let mut page = chromia::Page::from_html(html, None).await.expect("a page");
+    let answer = page
+        .evaluate_with_options(
+            r#"(() => {
+                const top = document.createElement('div');
+                let deepest = top;
+                for (let i = 0; i < 15; i++) {
+                    let at = top.cloneNode(true);
+                    deepest.append(at);
+                    while (at.firstChild) at = at.firstChild;
+                    deepest = at;
+                }
+                deepest.id = 'deepest';
+                document.body.append(top);
+                const deep = document.querySelector('#deepest') === deepest && deepest.getBoundingClientRect().x >= 0;
+                document.body.innerHTML = '<i></i>'.repeat(200001) + '<b id="last"></b>';
+                return [deep, document.querySelectorAll('i').length, document.querySelector('#last').nodeName].join();
+            })()"#,
+            false,
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(answer, "true,200001,B");
 }

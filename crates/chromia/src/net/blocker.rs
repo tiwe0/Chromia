@@ -1,5 +1,5 @@
-//! Resource blocker — short-circuits ad/tracker requests at the op_fetch
-//! layer, before HTTP+TLS+JS-execution work happens. Drops the per-site
+//! Resource blocker — short-circuits ad/tracker requests before they are
+//! sent, before HTTP+TLS+JS-execution work happens. Drops the per-site
 //! load by ~30% on news/store sites where 1/3 of requests are
 //! analytics/ads (verified during Phase A holistic sweep — the
 //! `op_net_fetch_sync` log was dominated by gtm.js, gpt.js, doubleclick,

@@ -18,7 +18,11 @@ categories = ["web-programming", "network-programming", "api-bindings"]
 readme = "../../README.md"
 
 [features]
-default = []
+default = ["pointer-compression"]
+# The heaps of pages take about a third less, but those of a process share 4 GB.
+# Switch it off for a process that needs more than that. It has an effect only where
+# V8 has such a library, see `v8_compressed` below.
+pointer-compression = ["dep:v8_compressed"]
 # Links the OSMesa software-GL backend so the full WebGL fingerprint is
 # emitted. Off by default: OSMesa adds ~15 MB and is not on the critical
 # path for any tracked blocker site.
@@ -37,7 +41,6 @@ futures-util = "0.3"
 async-trait = "0.1"
 # --- V8 / JS ---
 deno_core = "0.415"
-deno_error = "0.7"
 # --- serialization ---
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -48,6 +51,7 @@ markup5ever = "0.39"
 url = "2"
 percent-encoding = "2"
 httparse = "1"
+memchr = "2"
 # --- HTTP / TLS / net ---
 boring2 = { version = "4.15", features = [
   "pq-experimental",
@@ -102,6 +106,20 @@ thiserror = "2"
 base64 = "0.23"
 lazy_static = "1"
 tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The V8 that `deno_core` uses, named here only to ask for compressed pointers. These
+# are the targets for which the `v8` crate has such a library; keep them equal to
+# those of `HAS_COMPRESSED_POINTERS` in `js_runtime/heap.rs`.
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))'.dependencies]
+v8_compressed = { package = "v8", version = "158", default-features = false, features = [
+  "v8_enable_pointer_compression",
+], optional = true }
+
+[package.metadata.cargo-shear]
+ignored = ["v8_compressed"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

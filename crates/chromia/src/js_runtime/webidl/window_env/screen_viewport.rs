@@ -7,7 +7,8 @@ use super::{
     read_profile_i32, set_handler_slot,
 };
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
+    InterfaceBuilder, define_alias_on_global, delete_private, get_private, get_prop, set_private,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -585,17 +586,7 @@ pub(super) fn install_window_singletons(scope: &mut v8::PinScope) {
     }
 
     // `window.webkitURL` aliases native `URL` constructor (non-enumerable, matches Chrome 148).
-    if let (Some(url_ctor), Some(k)) = (
-        WebIdlStore::get_constructor(scope, InterfaceId::Url),
-        v8_str(scope, "webkitURL"),
-    ) {
-        let _ = global.define_own_property(
-            scope,
-            k.into(),
-            url_ctor.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
+    define_alias_on_global(scope, "webkitURL", InterfaceId::Url);
 }
 
 pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {

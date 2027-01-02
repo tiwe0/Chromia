@@ -576,4 +576,18 @@ pub enum InterfaceId {
 
     // === Wave III: File Transfer (`FileList`, `[Exposed=(Window,Worker)]`) ===
     FileList = 510,
+
+    // === Web Animations (`document.timeline`) ===
+    AnimationTimeline = 511,
+    DocumentTimeline = 512,
+
+    // === DOM traversal & `document.implementation` (513..=515) ===
+    TreeWalker = 513,
+    NodeIterator = 514,
+    DomImplementation = 515,
+}
+
+impl InterfaceId {
+    /// One more than the largest number. Change it with the last interface.
+    pub(crate) const COUNT: usize = Self::DomImplementation as usize + 1;
 }

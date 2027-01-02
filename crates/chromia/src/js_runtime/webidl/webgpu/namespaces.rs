@@ -11,7 +11,7 @@
 //!   (`{ writable: false, enumerable: false, configurable: true }`)
 //! - Constant properties: `{ writable: false, enumerable: true, configurable: false }`
 
-use crate::js_runtime::webidl::builder::{define_on_global, get_prop, v8_str};
+use crate::js_runtime::webidl::builder::{define_lazy_on_global, v8_str};
 use deno_core::v8;
 
 /// All 40 WebGPU global identifiers (35 interfaces + 5 namespace objects)
@@ -95,66 +95,58 @@ const GPU_COLOR_WRITE: &[(&str, u32)] = &[
     ("ALL", 0xF),
 ];
 
-fn build_namespace_obj<'s>(
+const NAMESPACES: [(&str, &[(&str, u32)]); 5] = [
+    ("GPUBufferUsage", GPU_BUFFER_USAGE),
+    ("GPUMapMode", GPU_MAP_MODE),
+    ("GPUTextureUsage", GPU_TEXTURE_USAGE),
+    ("GPUShaderStage", GPU_SHADER_STAGE),
+    ("GPUColorWrite", GPU_COLOR_WRITE),
+];
+
+fn namespace<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
     entries: &[(&str, u32)],
-) -> v8::Local<'s, v8::Object> {
-    let obj = v8::Object::new(scope);
-    let tag_sym = v8::Symbol::get_to_string_tag(scope);
-    if let Some(tag_val) = v8_str(scope, name) {
-        let _ = obj.define_own_property(
-            scope,
-            tag_sym.into(),
-            tag_val.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-    for &(k, v) in entries {
-        if let Some(ks) = v8_str(scope, k) {
-            let num = v8::Integer::new_from_unsigned(scope, v);
-            let _ = obj.define_own_property(
-                scope,
-                ks.into(),
-                num.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-            );
-        }
-    }
-    obj
-}
-
-/// Construct one WebGPU namespace object by name without touching `globalThis`
-/// (used by lazy data property getters).
-pub(crate) fn create_namespace_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let entries = match name {
-        "GPUBufferUsage" => GPU_BUFFER_USAGE,
-        "GPUMapMode" => GPU_MAP_MODE,
-        "GPUTextureUsage" => GPU_TEXTURE_USAGE,
-        "GPUShaderStage" => GPU_SHADER_STAGE,
-        "GPUColorWrite" => GPU_COLOR_WRITE,
-        _ => return None,
-    };
-    Some(build_namespace_obj(scope, name, entries))
+    let namespace = v8::Object::new(scope);
+    let tag = v8::Symbol::get_to_string_tag(scope).into();
+    let attributes = v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM;
+    let name = v8_str(scope, name)?.into();
+    namespace.define_own_property(scope, tag, name, attributes)?;
+    for &(key, value) in entries {
+        let key = v8_str(scope, key)?.into();
+        let value = v8::Integer::new_from_unsigned(scope, value).into();
+        let attributes = v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE;
+        namespace.define_own_property(scope, key, value, attributes)?;
+    }
+    Some(namespace)
 }
 
-fn define_namespace(scope: &mut v8::PinScope, name: &str, entries: &[(&str, u32)]) {
-    let global = scope.get_current_context().global(scope);
-    if get_prop(scope, global, name).is_some_and(|v| v.is_object()) {
+/// Makes the namespace whose place in [`NAMESPACES`] is the data.
+fn namespace_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let place = args.data().uint32_value(scope).unwrap_or(u32::MAX);
+    let Some((name, entries)) = NAMESPACES.get(place as usize) else {
         return;
+    };
+    let Some(realm) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(namespace) = namespace(scope, name, entries) {
+        rv.set(namespace.into());
     }
-    let obj = build_namespace_obj(scope, name, entries);
-    define_on_global(scope, name, obj.into());
 }
 
 /// Install all 5 WebGPU namespace objects onto `globalThis` in the current realm.
+/// Each is made when a script first reads it.
 pub(super) fn install_namespaces(scope: &mut v8::PinScope) {
-    define_namespace(scope, "GPUBufferUsage", GPU_BUFFER_USAGE);
-    define_namespace(scope, "GPUMapMode", GPU_MAP_MODE);
-    define_namespace(scope, "GPUTextureUsage", GPU_TEXTURE_USAGE);
-    define_namespace(scope, "GPUShaderStage", GPU_SHADER_STAGE);
-    define_namespace(scope, "GPUColorWrite", GPU_COLOR_WRITE);
+    for (place, (name, _)) in (0..).zip(NAMESPACES) {
+        let place = v8::Integer::new_from_unsigned(scope, place).into();
+        define_lazy_on_global(scope, name, namespace_getter, place);
+    }
 }

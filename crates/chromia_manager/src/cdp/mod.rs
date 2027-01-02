@@ -31,7 +31,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
-use chromia::host::{CreateInstanceRequest, CreateTabRequest};
+use chromia::host::{Contents, CreateInstanceRequest, CreateTabRequest, NavigateOptions};
 use serde_json::{Value, json};
 
 /// Maximum CDP WebSocket message size (16 MiB — accommodates large Playwright
@@ -156,10 +156,13 @@ pub async fn http_json_new(
                 let _ = tab.load_blank("about:blank").await;
             } else if requested_url.starts_with("http://") || requested_url.starts_with("https://")
             {
-                let timeout = resolve_nav_timeout(None, state.config.default_nav_timeout_ms)?;
-                let _ = tab
-                    .navigate_with_options(&requested_url, DEFAULT_MAX_ITERATIONS, timeout, None)
-                    .await;
+                let options = NavigateOptions {
+                    max_iterations: DEFAULT_MAX_ITERATIONS,
+                    timeout: resolve_nav_timeout(None, state.config.default_nav_timeout_ms)?,
+                    contents: Contents::NONE,
+                    ..Default::default()
+                };
+                let _ = tab.navigate_with_options(&requested_url, options).await;
             }
             let ti = tab.info(true);
             (

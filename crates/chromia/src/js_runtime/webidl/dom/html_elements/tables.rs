@@ -2,16 +2,14 @@
 //! `HTMLTableCaptionElement`, `HTMLTableColElement`) and shared table DOM
 //! helpers used by `table_rows.rs`.
 
-use crate::dom::node::QualName;
 use crate::dom::{Dom, NodeId};
-use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, throw_dom_exception, throw_type_error,
-};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr};
 use crate::js_runtime::webidl::collections::new_html_collection;
-use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, child_element_ids, is_ancestor_or_self, mark_children_and_maybe_style_dirty,
-    mark_move_children_dirty, with_dom, with_dom_mut,
+use crate::js_runtime::webidl::dom::arena_ops::{child_element_ids, with_dom};
+use crate::js_runtime::webidl::dom::node_mutations::{
+    insert, insert_new, new_element, next_of, parent_of, remove,
 };
+use crate::js_runtime::webidl::dom::placement::Call;
 use crate::js_runtime::webidl::dom::wrapper::{cache_wrapper, get_cached_wrapper};
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -94,101 +92,74 @@ pub(super) fn parse_optional_index(
     }
 }
 
-fn replace_single_section(
-    scope: &mut v8::PinScope,
-    table_id: u32,
-    tag: &str,
-    expected_iface: InterfaceId,
-    val: v8::Local<v8::Value>,
-    prop: &str,
-) {
-    if val.is_null_or_undefined() {
-        let removed = with_dom_mut(scope, |dom| {
-            let old = direct_children_with_tags(dom, table_id, &[tag])
-                .first()
-                .copied();
-            if let Some(old_id) = old {
-                dom.detach(NodeId::from_raw(old_id));
+/// The first `<caption>`, `<thead>` or `<tfoot>` of a table.
+fn first_child_with_tag(scope: &v8::PinScope, table: u32, tag: &str) -> Option<u32> {
+    with_dom(scope, |dom| {
+        let children = direct_children_with_tags(dom, table, &[tag]);
+        children.first().copied()
+    })?
+}
+
+/// The child of a table that comes after its `<caption>`, `<thead>` or
+/// `<tfoot>`, which is not there yet.
+fn child_after(scope: &v8::PinScope, table: u32, tag: &str) -> Option<u32> {
+    with_dom(scope, |dom| {
+        let is_before = |child: &NodeId| {
+            let tag = tag_of(dom, child.to_raw());
+            matches!(tag.as_deref(), Some("caption" | "colgroup"))
+        };
+        let children = dom.children(NodeId::from_raw(table));
+        let next = match tag {
+            "caption" => children.first(),
+            "thead" => {
+                let is_element =
+                    |child: &&NodeId| dom.get(**child).is_some_and(|node| node.is_element());
+                let mut elements = children.iter().filter(is_element);
+                elements.find(|child| !is_before(child))
             }
-            old
-        })
-        .flatten();
-        if let Some(old_id) = removed {
-            mark_children_and_maybe_style_dirty(scope, &[table_id], &[old_id], &[]);
-        }
-        return;
-    }
-    if !WebIdlStore::is_instance(scope, val, expected_iface) {
-        throw_type_error(
-            scope,
-            &format!(
-                "Failed to set the '{prop}' property on 'HTMLTableElement': value is not a valid element."
-            ),
-        );
-        return;
-    }
-    let Some(new_id) = try_node_id(scope, val) else {
+            _ => None,
+        };
+        next.map(|child| child.to_raw())
+    })?
+}
+
+/// `table.caption = …`, `table.tHead = …`, `table.tFoot = …`
+fn table_set_section(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    property: &'static str,
+    interface: InterfaceId,
+) {
+    let Some(table) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let is_correct_tag =
-        with_dom(scope, |dom| tag_of(dom, new_id).as_deref() == Some(tag)).unwrap_or(false);
-    if !is_correct_tag {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to set the '{prop}' property on 'HTMLTableElement': wrong element tag."
-            ),
-            "HierarchyRequestError",
-        );
+    let call = Call::setter("HTMLTableElement", property);
+    let tag = property.to_ascii_lowercase();
+    let value = args.get(0);
+    let new = if value.is_null_or_undefined() {
+        None
+    } else if WebIdlStore::is_instance(scope, value, interface) {
+        try_node_id(scope, value)
+    } else {
+        let name = match interface {
+            InterfaceId::HtmlTableCaptionElement => "HTMLTableCaptionElement",
+            _ => "HTMLTableSectionElement",
+        };
+        call.throw_type_error(scope, &format!("Failed to convert value to '{name}'."));
+        return;
+    };
+    let new_tag = new.and_then(|new| with_dom(scope, |dom| tag_of(dom, new))?);
+    if new.is_some() && new_tag.as_deref() != Some(tag.as_str()) {
+        let reason = format!("Not a {tag} element.");
+        call.throw(scope, "HierarchyRequestError", &reason);
         return;
     }
-    let creates_cycle =
-        with_dom(scope, |dom| is_ancestor_or_self(dom, new_id, table_id)).unwrap_or(false);
-    if creates_cycle {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to set the '{prop}' property on 'HTMLTableElement': The new child element contains the parent."
-            ),
-            "HierarchyRequestError",
-        );
-        return;
+    if let Some(old) = first_child_with_tag(scope, table, &tag) {
+        remove(scope, old);
     }
-    let moved = with_dom_mut(scope, |dom| {
-        let old = direct_children_with_tags(dom, table_id, &[tag])
-            .first()
-            .copied()
-            .filter(|&o| o != new_id);
-        let new_old_parent = dom
-            .get(NodeId::from_raw(new_id))
-            .and_then(|n| n.parent)
-            .map(NodeId::to_raw);
-        if let Some(old_id) = old {
-            dom.detach(NodeId::from_raw(old_id));
-        }
-        dom.detach(NodeId::from_raw(new_id));
-        let tbl = NodeId::from_raw(table_id);
-        let new_nid = NodeId::from_raw(new_id);
-        if tag == "caption" {
-            if let Some(first) = dom.get(tbl).and_then(|n| n.first_child) {
-                dom.insert_before(tbl, new_nid, first);
-            } else {
-                dom.append_child(tbl, new_nid);
-            }
-        } else {
-            dom.append_child(tbl, new_nid);
-        }
-        (old, new_old_parent)
-    });
-    if let Some((old, new_old_parent)) = moved {
-        match old {
-            Some(old_id) => {
-                mark_move_children_dirty(scope, new_old_parent, table_id, &[old_id], &[new_id]);
-            }
-            None => {
-                mark_move_children_dirty(scope, new_old_parent, table_id, &[], &[new_id]);
-            }
-        }
+    if let Some(new) = new {
+        let next = child_after(scope, table, &tag);
+        insert(scope, table, new, next, call);
     }
 }
 
@@ -201,12 +172,7 @@ fn table_get_section<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let found = with_dom(scope, |dom| {
-        direct_children_with_tags(dom, id, &[tag])
-            .into_iter()
-            .next()
-    })
-    .flatten();
+    let found = first_child_with_tag(scope, id, tag);
     match found.and_then(|fid| wrap_node(scope, fid)) {
         Some(obj) => rv.set(obj.into()),
         None => rv.set_null(),
@@ -222,35 +188,17 @@ fn table_create_section<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let created = with_dom_mut(scope, |dom| {
-        if let Some(&existing) = direct_children_with_tags(dom, id, &[tag]).first() {
-            return (existing, false);
-        }
-        let nid = dom.create_element(QualName::with_ns(HTML_NS, tag), Vec::new());
-        let tbl = NodeId::from_raw(id);
-        if tag == "caption" {
-            if let Some(first) = dom.get(tbl).and_then(|n| n.first_child) {
-                dom.insert_before(tbl, nid, first);
-            } else {
-                dom.append_child(tbl, nid);
-            }
-        } else {
-            dom.append_child(tbl, nid);
-        }
-        (nid.to_raw(), true)
+    let section = first_child_with_tag(scope, id, tag).or_else(|| {
+        let next = child_after(scope, id, tag);
+        insert_new(scope, id, tag, next)
     });
-    if let Some((sid, inserted)) = created {
-        if inserted {
-            mark_children_and_maybe_style_dirty(scope, &[id], &[], &[sid]);
-        }
-        let iface = if tag == "caption" {
-            InterfaceId::HtmlTableCaptionElement
-        } else {
-            InterfaceId::HtmlTableSectionElement
-        };
-        if let Some(obj) = wrap_table_el(scope, sid, iface) {
-            rv.set(obj.into());
-        }
+    let iface = if tag == "caption" {
+        InterfaceId::HtmlTableCaptionElement
+    } else {
+        InterfaceId::HtmlTableSectionElement
+    };
+    if let Some(section) = section.and_then(|section| wrap_table_el(scope, section, iface)) {
+        rv.set(section.into());
     }
 }
 
@@ -258,16 +206,8 @@ fn table_delete_section(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArg
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let removed = with_dom_mut(scope, |dom| {
-        let existing = direct_children_with_tags(dom, id, &[tag]).first().copied();
-        if let Some(eid) = existing {
-            dom.detach(NodeId::from_raw(eid));
-        }
-        existing
-    })
-    .flatten();
-    if let Some(eid) = removed {
-        mark_children_and_maybe_style_dirty(scope, &[id], &[eid], &[]);
+    if let Some(section) = first_child_with_tag(scope, id, tag) {
+        remove(scope, section);
     }
 }
 
@@ -283,17 +223,7 @@ fn tbl_set_caption<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(s, a.this().into()) else {
-        return;
-    };
-    replace_single_section(
-        s,
-        id,
-        "caption",
-        InterfaceId::HtmlTableCaptionElement,
-        a.get(0),
-        "caption",
-    );
+    table_set_section(s, &a, "caption", InterfaceId::HtmlTableCaptionElement);
 }
 fn tbl_create_caption<'s>(
     s: &mut v8::PinScope<'s, '_>,
@@ -322,17 +252,7 @@ fn tbl_set_thead<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(s, a.this().into()) else {
-        return;
-    };
-    replace_single_section(
-        s,
-        id,
-        "thead",
-        InterfaceId::HtmlTableSectionElement,
-        a.get(0),
-        "tHead",
-    );
+    table_set_section(s, &a, "tHead", InterfaceId::HtmlTableSectionElement);
 }
 fn tbl_create_thead<'s>(
     s: &mut v8::PinScope<'s, '_>,
@@ -361,17 +281,7 @@ fn tbl_set_tfoot<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(s, a.this().into()) else {
-        return;
-    };
-    replace_single_section(
-        s,
-        id,
-        "tfoot",
-        InterfaceId::HtmlTableSectionElement,
-        a.get(0),
-        "tFoot",
-    );
+    table_set_section(s, &a, "tFoot", InterfaceId::HtmlTableSectionElement);
 }
 fn tbl_create_tfoot<'s>(
     s: &mut v8::PinScope<'s, '_>,
@@ -411,16 +321,13 @@ fn tbl_create_tbody<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let new_id = with_dom_mut(scope, |dom| {
-        let tb = dom.create_element(QualName::with_ns(HTML_NS, "tbody"), Vec::new());
-        dom.append_child(NodeId::from_raw(id), tb);
-        tb.to_raw()
-    });
-    if let Some(nid) = new_id {
-        mark_children_and_maybe_style_dirty(scope, &[id], &[], &[nid]);
-        if let Some(obj) = wrap_table_el(scope, nid, InterfaceId::HtmlTableSectionElement) {
-            rv.set(obj.into());
-        }
+    let bodies =
+        with_dom(scope, |dom| direct_children_with_tags(dom, id, &["tbody"])).unwrap_or_default();
+    let next = bodies.last().and_then(|&body| next_of(scope, body));
+    if let Some(body) = insert_new(scope, id, "tbody", next)
+        && let Some(obj) = wrap_table_el(scope, body, InterfaceId::HtmlTableSectionElement)
+    {
+        rv.set(obj.into());
     }
 }
 
@@ -449,55 +356,62 @@ fn tbl_insert_row<'s>(
     let Some(index) = parse_optional_index(scope, &args) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<(u32, u32), String> {
-        let rows = collect_table_rows(dom, id);
-        let len = rows.len() as i32;
-        if index < -1 || index > len {
-            return Err(format!(
-                "Failed to execute 'insertRow' on 'HTMLTableElement': The index provided ({index}) is greater than the number of rows in the table ({len})."
-            ));
-        }
-        let tr = dom.create_element(QualName::with_ns(HTML_NS, "tr"), Vec::new());
-        let dirty_parent = if rows.is_empty() {
-            let tbodies = direct_children_with_tags(dom, id, &["tbody"]);
-            let (parent, dirty) = if let Some(&tb) = tbodies.last() {
-                (NodeId::from_raw(tb), tb)
-            } else {
-                let tb = dom.create_element(QualName::with_ns(HTML_NS, "tbody"), Vec::new());
-                dom.append_child(NodeId::from_raw(id), tb);
-                (tb, id)
-            };
-            dom.append_child(parent, tr);
-            dirty
-        } else if index == -1 || index == len {
-            let last_row = NodeId::from_raw(*rows.last().unwrap_or(&id));
-            let parent = dom
-                .get(last_row)
-                .and_then(|n| n.parent)
-                .unwrap_or(NodeId::from_raw(id));
-            dom.append_child(parent, tr);
-            parent.to_raw()
-        } else {
-            let ref_row = NodeId::from_raw(rows[index as usize]);
-            let parent = dom
-                .get(ref_row)
-                .and_then(|n| n.parent)
-                .unwrap_or(NodeId::from_raw(id));
-            dom.insert_before(parent, tr, ref_row);
-            parent.to_raw()
-        };
-        Ok((tr.to_raw(), dirty_parent))
-    });
-    match res {
-        Some(Ok((tr_id, dirty_parent))) => {
-            mark_children_and_maybe_style_dirty(scope, &[dirty_parent], &[], &[tr_id]);
-            if let Some(obj) = wrap_table_el(scope, tr_id, InterfaceId::HtmlTableRowElement) {
-                rv.set(obj.into());
-            }
-        }
-        Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
-        None => {}
+    let call = Call::method("HTMLTableElement", "insertRow");
+    let rows = with_dom(scope, |dom| collect_table_rows(dom, id)).unwrap_or_default();
+    if !table_has_row(scope, index, rows.len() + 1, rows.len(), call) {
+        return;
     }
+    let next = usize::try_from(index)
+        .ok()
+        .and_then(|index| rows.get(index));
+    let parent = next
+        .or(rows.last())
+        .and_then(|&row| parent_of(scope, row))
+        .or_else(|| {
+            let bodies = with_dom(scope, |dom| direct_children_with_tags(dom, id, &["tbody"]));
+            bodies?.last().copied()
+        });
+    let row = match parent {
+        Some(parent) => insert_new(scope, parent, "tr", next.copied()),
+        None => insert_body_with_row(scope, id),
+    };
+    if let Some(row) =
+        row.and_then(|row| wrap_table_el(scope, row, InterfaceId::HtmlTableRowElement))
+    {
+        rv.set(row.into());
+    }
+}
+
+/// Put a `<tbody>` with a row into a table without rows. Returns the row.
+fn insert_body_with_row(scope: &mut v8::PinScope, table: u32) -> Option<u32> {
+    let call = Call::method("HTMLTableElement", "insertRow");
+    let body = new_element(scope, "tbody")?;
+    let row = new_element(scope, "tr")?;
+    insert(scope, body, row, None, call);
+    insert(scope, table, body, None, call);
+    Some(row)
+}
+
+/// Whether a table has a place for `index`, one of `count`, or -1 for the last
+/// one. Throws if not.
+fn table_has_row(
+    scope: &mut v8::PinScope,
+    index: i32,
+    count: usize,
+    rows: usize,
+    call: Call,
+) -> bool {
+    let reason = if index < -1 {
+        format!("The index provided ({index}) is less than the minimum bound (-1).")
+    } else if usize::try_from(index).is_ok_and(|index| index >= count) {
+        format!(
+            "The index provided ({index}) is greater than the number of rows in the table ({rows})."
+        )
+    } else {
+        return true;
+    };
+    call.throw(scope, "IndexSizeError", &reason);
+    false
 }
 
 fn tbl_delete_row<'s>(
@@ -508,42 +422,26 @@ fn tbl_delete_row<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'deleteRow' on 'HTMLTableElement': 1 argument required, but only 0 present.",
-        );
+    let call = Call::method("HTMLTableElement", "deleteRow");
+    if !call.has_args(scope, &args, 1) {
         return;
     }
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<(u32, u32), String> {
-        let rows = collect_table_rows(dom, id);
-        let len = rows.len() as i32;
-        if index < -1 || index >= len || (index == -1 && rows.is_empty()) {
-            return Err(format!(
-                "Failed to execute 'deleteRow' on 'HTMLTableElement': The index provided ({index}) is greater than the number of rows in the table ({len})."
-            ));
-        }
-        let target = if index == -1 {
-            rows[rows.len() - 1]
-        } else {
-            rows[index as usize]
-        };
-        let parent_id = dom
-            .get(NodeId::from_raw(target))
-            .and_then(|n| n.parent)
-            .map_or(id, NodeId::to_raw);
-        dom.detach(NodeId::from_raw(target));
-        Ok((parent_id, target))
-    });
-    match res {
-        Some(Ok((parent_id, target))) => {
-            mark_children_and_maybe_style_dirty(scope, &[parent_id], &[target], &[]);
-        }
-        Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
-        None => {}
+    let rows = with_dom(scope, |dom| collect_table_rows(dom, id)).unwrap_or_default();
+    if table_has_row(scope, index, rows.len(), rows.len(), call)
+        && let Some(row) = item_at(&rows, index)
+    {
+        remove(scope, row);
+    }
+}
+
+/// The item `index`, or the last one for -1.
+pub(super) fn item_at(items: &[u32], index: i32) -> Option<u32> {
+    match usize::try_from(index) {
+        Ok(index) => items.get(index).copied(),
+        Err(_) => items.last().copied(),
     }
 }
 

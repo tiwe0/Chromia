@@ -64,6 +64,7 @@ pub fn initial_value(property: &PropertyId) -> CssValue {
         PropertyId::FontStyle => CssValue::FontStyle(FontStyle::Normal),
         PropertyId::LineHeight => CssValue::LineHeight(LineHeight::Normal),
         PropertyId::TextAlign => CssValue::TextAlign(TextAlign::Start),
+        PropertyId::TextTransform => CssValue::TextTransform(TextTransform::None),
         PropertyId::WhiteSpace => CssValue::WhiteSpace(WhiteSpace::Normal),
         PropertyId::Color => CssValue::Color(Color::Rgba {
             r: 0,

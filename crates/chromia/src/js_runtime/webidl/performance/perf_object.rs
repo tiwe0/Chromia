@@ -353,25 +353,6 @@ pub(crate) fn read_document_ready_state(scope: &mut v8::PinScope) -> Option<Stri
     }
 }
 
-pub(crate) fn read_location_href_and_origin(scope: &mut v8::PinScope) -> (String, String) {
-    let global = scope.get_current_context().global(scope);
-    let Some(loc_val) = get_prop(scope, global, "location") else {
-        return ("about:blank".to_string(), "https://example.com".to_string());
-    };
-    let Ok(loc_obj) = v8::Local::<v8::Object>::try_from(loc_val) else {
-        return ("about:blank".to_string(), "https://example.com".to_string());
-    };
-    let href = get_prop(scope, loc_obj, "href")
-        .and_then(|v| to_rust_string(scope, v))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "about:blank".to_string());
-    let origin = get_prop(scope, loc_obj, "origin")
-        .and_then(|v| to_rust_string(scope, v))
-        .filter(|s| !s.is_empty() && s != "null")
-        .unwrap_or_else(|| "https://example.com".to_string());
-    (href, origin)
-}
-
 fn perf_now_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

@@ -10,7 +10,10 @@
 //! - Setting `CHROMIA_NO_SYSTEM_PROXY=1` (or `true`/`yes`/`on`) disables
 //!   ambient `HTTP(S)_PROXY` / `ALL_PROXY` and OS system proxy auto-detection.
 
+use std::io;
 use std::net::Ipv4Addr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::net::error::NetError;
 
@@ -503,14 +506,53 @@ fn sanitize_os_host(raw: &str) -> Option<String> {
     }
 }
 
+/// How long one reading of the OS proxy settings serves new clients. On macOS
+/// and Windows a reading starts a program and waits for it.
+const SETTINGS_MAX_AGE: Duration = Duration::from_secs(5);
+
+static SETTINGS: Recent<Option<SystemProxySettings>> = Recent::new();
+
 /// Detect the active OS system proxy settings (macOS `scutil --proxy`, Windows
 /// `Internet Settings` registry), returning `None` if disabled via
-/// `CHROMIA_NO_SYSTEM_PROXY=1` or unavailable.
+/// `CHROMIA_NO_SYSTEM_PROXY=1` or unavailable. Clients created within a few
+/// seconds of each other share one reading.
 pub fn detect_system_proxy_settings() -> Option<SystemProxySettings> {
     if is_system_proxy_disabled(|k| std::env::var(k).ok()) {
         return None;
     }
-    detect_system_proxy_os()
+    SETTINGS.get(SETTINGS_MAX_AGE, read_system_proxy).ok()?
+}
+
+/// The last result of a slow reading, and when that reading began.
+struct Recent<T>(Mutex<Option<(Instant, T)>>);
+
+impl<T: Clone> Recent<T> {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// The last result if it is younger than `max_age`, otherwise a new one.
+    ///
+    /// A reading that fails is not kept: the next caller tries again. Nothing
+    /// is locked during a reading, so one that hangs holds up nobody else.
+    fn get<E>(&self, max_age: Duration, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        if let Some((began, value)) = &*self.lock()
+            && began.elapsed() < max_age
+        {
+            return Ok(value.clone());
+        }
+        let began = Instant::now();
+        let value = read()?;
+        let mut last = self.lock();
+        if last.as_ref().is_none_or(|(other, _)| *other < began) {
+            *last = Some((began, value.clone()));
+        }
+        Ok(value)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<(Instant, T)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Detect the preferred OS system [`ProxyConfig`], returning `None` if disabled
@@ -519,36 +561,94 @@ pub fn detect_system_proxy() -> Option<ProxyConfig> {
     detect_system_proxy_settings().map(|s| s.proxy)
 }
 
+/// The settings of the OS: `Ok(None)` without a proxy, and an error if they
+/// could not be read.
 #[cfg(target_os = "macos")]
-fn detect_system_proxy_os() -> Option<SystemProxySettings> {
-    let output = std::process::Command::new("scutil")
-        .arg("--proxy")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_scutil_proxy(&stdout)
+fn read_system_proxy() -> io::Result<Option<SystemProxySettings>> {
+    let settings = output_of(std::process::Command::new("scutil").arg("--proxy"))?;
+    Ok(parse_scutil_proxy(&settings))
 }
 
+/// The settings of the OS: `Ok(None)` without a proxy, and an error if they
+/// could not be read.
 #[cfg(target_os = "windows")]
-fn detect_system_proxy_os() -> Option<SystemProxySettings> {
-    let output = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_reg_query_output(&stdout)
+fn read_system_proxy() -> io::Result<Option<SystemProxySettings>> {
+    let settings = output_of(std::process::Command::new("reg").args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    ]))?;
+    Ok(parse_reg_query_output(&settings))
 }
 
+/// There are no settings for the whole system here.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn detect_system_proxy_os() -> Option<SystemProxySettings> {
-    None
+fn read_system_proxy() -> io::Result<Option<SystemProxySettings>> {
+    Ok(None)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn output_of(command: &mut std::process::Command) -> io::Result<String> {
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(output.status.to_string()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Recent;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    fn ok<T>(value: T) -> impl FnOnce() -> Result<T, ()> {
+        || Ok(value)
+    }
+
+    #[test]
+    fn a_recent_reading_is_used_again() {
+        let recent = Recent::new();
+        assert_eq!(recent.get(LONG, ok("first")), Ok("first"));
+        assert_eq!(recent.get(LONG, ok("second")), Ok("first"));
+    }
+
+    #[test]
+    fn an_old_reading_is_replaced() {
+        let recent = Recent::new();
+        assert_eq!(recent.get(LONG, ok("first")), Ok("first"));
+        assert_eq!(recent.get(Duration::ZERO, ok("second")), Ok("second"));
+        assert_eq!(recent.get(LONG, ok("third")), Ok("second"));
+    }
+
+    #[test]
+    fn a_failed_reading_is_not_kept() {
+        let recent = Recent::new();
+        assert_eq!(recent.get(LONG, || Err("no process")), Err("no process"));
+        assert_eq!(recent.get(LONG, || Ok::<_, &str>("proxy")), Ok("proxy"));
+    }
+
+    #[test]
+    fn a_reading_that_hangs_holds_up_nobody() {
+        let recent = Recent::new();
+        let (started, wait_for_start) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let recent = &recent;
+            let slow = scope.spawn(move || {
+                recent.get(LONG, || {
+                    started.send(()).expect("the test waits");
+                    wait_for_release.recv().expect("the test releases");
+                    Ok::<_, ()>("slow")
+                })
+            });
+            wait_for_start.recv().expect("the slow reading starts");
+            assert_eq!(recent.get(LONG, ok("quick")), Ok("quick"));
+            release.send(()).expect("the slow reading waits");
+            assert_eq!(slow.join().expect("no panic"), Ok("slow"));
+            // It began before the quick one, and so is older.
+            assert_eq!(recent.get(LONG, ok("later")), Ok("quick"));
+        });
+    }
 }

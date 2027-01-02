@@ -8,12 +8,11 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{get_attr, has_attr, list_attrs, with_dom};
+use super::arena_ops::{attrs_of, get_attr, has_attr, with_dom};
 use super::element_attrs::{remove_attribute_internal, set_attribute_internal};
 use super::wrapper::try_node_id;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, v8_str,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -105,17 +104,6 @@ pub(crate) fn get_or_create_dataset<'s>(
 // ============================================================================
 // DOMStringMap WebIDL callbacks & V8 158 interceptors
 // ============================================================================
-
-fn ds_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'DOMStringMap': Illegal constructor",
-    );
-}
 
 fn ds_named_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -260,15 +248,9 @@ fn ds_named_enumerator<'s>(
     let keys: Vec<String> = ds_node_id(scope, args.holder())
         .and_then(|nid| {
             with_dom(scope, |dom| {
-                list_attrs(dom, nid)
-                    .into_iter()
-                    .filter_map(|(n, ns, _)| {
-                        if ns.is_some() {
-                            None
-                        } else {
-                            data_attr_to_prop(&n)
-                        }
-                    })
+                let plain = attrs_of(dom, nid).iter().filter(|a| a.name.ns.is_none());
+                plain
+                    .filter_map(|a| data_attr_to_prop(&a.name.local))
                     .collect()
             })
         })
@@ -296,7 +278,7 @@ pub(super) fn install_dataset(scope: &mut v8::PinScope) {
                 | v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS,
         );
 
-    InterfaceBuilder::new(scope, InterfaceId::DomStringMap, ds_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::DomStringMap)
         .named_property_handler(named_cfg)
         .finish();
 }

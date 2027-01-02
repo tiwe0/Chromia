@@ -11,8 +11,9 @@
 //!   across real network timings, synthetic HTTP/HTTPS, and local/opaque URLs.
 
 use super::coarsen_ms;
-use super::perf_object::{PerformanceState, read_location_href_and_origin, time_origin_for_perf};
+use super::perf_object::{PerformanceState, time_origin_for_perf};
 use crate::js_runtime::state::DomState;
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{JsRuntime, v8};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,7 +88,7 @@ fn is_loopback_url(href: &str) -> bool {
 }
 
 fn compute_nav_metrics(scope: &mut v8::PinScope, origin_unix_ms: f64) -> NavMetrics {
-    let (href, _) = read_location_href_and_origin(scope);
+    let href = navigation::current_href(scope);
     let proto = protocol_for_url(&href);
     let is_https = proto == "h2";
     let is_network = !proto.is_empty();

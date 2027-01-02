@@ -32,8 +32,10 @@ Chromia/
 │   ├── chromia/                   # Core browser engine crate
 │   │   └── src/
 │   │       ├── page.rs            # Page lifecycle & navigation entrypoints
-│   │       ├── page_spa.rs        # SpaWaitOptions, V8DeadlineWatcher, V8ActionGuard
-│   │       ├── page_eval.rs       # Promise-awaiting JS & native V8 JSON evaluation (v8::Private)
+│   │       ├── page_spa.rs        # SpaWaitOptions: waiting after a navigation
+│   │       ├── page_wait.rs       # Waiting for a selector, a function or a quiet network
+│   │       ├── v8_deadline.rs     # V8DeadlineWatcher, V8ActionGuard: ends scripts that run too long
+│   │       ├── page_eval.rs       # Promise-awaiting JS & native V8 JSON evaluation
 │   │       ├── page_locator/      # Stateless Locator, ABA-proof ElementHandle & Σ-Λ actions
 │   │       ├── page_extract/      # Zero-eval single-shot batch structured DOM extraction
 │   │       ├── page_interact*.rs  # Σ-Λ click/type/scroll/wait_for/hover/press/select_option
@@ -124,6 +126,7 @@ Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.3
 
 ## Optional Cargo Features (`crates/chromia`)
 
+- `pointer-compression` (on by default, also in `chromia_manager` and `chromia_mcp`): V8 heaps take about a third less memory, but those of a process share 4 GB (macOS, Linux x64 with glibc). See [configuration](../reference/configuration.md#v8-heap-limits).
 - `debug` (off by default): Enables `Page::diagnostics`, bounded console/error history, and in `chromia_manager` unlocks the embedded Debug Web Inspector (`/ui`) and diagnostic/preview routes.
 - `blocker` (off by default): Enables the `adblock` filter engine (`net/blocker.rs`).
 - `webgl-render` (off by default): Links the `glow` software-GL backend for full WebGL pixel readback.

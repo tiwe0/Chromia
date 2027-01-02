@@ -7,7 +7,7 @@ use super::payments::install_apple_pay_session;
 use super::{
     PRIV_WIN_FRAME_ELEMENT, PRIV_WIN_NAME, PRIV_WIN_PARENT, PRIV_WIN_STATUS, PRIV_WIN_TOP,
     StealthFlags, define_global_accessor, define_global_fn, define_global_getter, get_scroll_xy,
-    read_profile_f64, read_profile_i32, read_stealth_flags, set_scroll_xy,
+    is_closed, read_profile_f64, read_profile_i32, read_stealth_flags, set_scroll_xy,
 };
 use super::{window_chrome, window_proxy};
 use crate::js_runtime::webidl::builder::{
@@ -15,6 +15,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::clone_encoding::structured_clone_value;
 use crate::js_runtime::webidl::events;
+use crate::js_runtime::webidl::navigation;
 use deno_core::v8;
 
 fn win_self_get<'s>(
@@ -31,7 +32,9 @@ fn win_top_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(top) = get_private(scope, global, PRIV_WIN_TOP).filter(|v| v.is_object()) {
+    if is_closed(scope) {
+        rv.set_null();
+    } else if let Some(top) = get_private(scope, global, PRIV_WIN_TOP).filter(|v| v.is_object()) {
         rv.set(top);
     } else {
         rv.set(global.into());
@@ -44,7 +47,9 @@ fn win_parent_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(p) = get_private(scope, global, PRIV_WIN_PARENT).filter(|v| v.is_object()) {
+    if is_closed(scope) {
+        rv.set_null();
+    } else if let Some(p) = get_private(scope, global, PRIV_WIN_PARENT).filter(|v| v.is_object()) {
         rv.set(p);
     } else {
         rv.set(global.into());
@@ -57,7 +62,10 @@ fn win_frame_element_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(el) = get_private(scope, global, PRIV_WIN_FRAME_ELEMENT).filter(|v| v.is_object()) {
+    if let Some(el) = get_private(scope, global, PRIV_WIN_FRAME_ELEMENT)
+        .filter(|v| v.is_object())
+        .filter(|_| !is_closed(scope))
+    {
         rv.set(el);
     } else {
         rv.set_null();
@@ -132,13 +140,8 @@ fn win_origin<'s>(
     _a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let global = scope.get_current_context().global(scope);
-    let out = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(scope, l, "origin"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_else(|| "null".to_string());
-    if let Some(s) = v8_str(scope, &out) {
+    let origin = navigation::origin(scope).ascii_serialization();
+    if let Some(s) = v8_str(scope, &origin) {
         rv.set(s.into());
     }
 }
@@ -458,16 +461,10 @@ fn win_post_message_cb<'s>(
     let Some(cloned) = structured_clone_value(scope, msg, clone_opts) else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
-    let own_origin = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(scope, l, "origin"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default();
+    let own_origin = navigation::origin(scope).ascii_serialization();
     if let Some(ref to) = target_origin
         && to != "*"
         && to != "/"
-        && !own_origin.is_empty()
         && to != &own_origin
     {
         return;
@@ -481,9 +478,8 @@ fn win_post_message_cb<'s>(
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb)
     {
-        scope.enqueue_microtask(cb);
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb);
     }
 }
 

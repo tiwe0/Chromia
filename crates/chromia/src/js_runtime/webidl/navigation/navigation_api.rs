@@ -10,7 +10,6 @@
 //!   `window.navigation`, `window.history`, and `window.location` stay 100%
 //!   synchronized automatically.
 
-use super::location;
 use super::navigation_api_entry::{
     get_or_create_entry_wrapper, ncece_ctor, ncece_get_from, ncece_get_nav_type,
     new_current_entry_change_event, nhe_get_id, nhe_get_index, nhe_get_key, nhe_get_ondispose,
@@ -19,10 +18,10 @@ use super::navigation_api_entry::{
 use super::navigation_api_ops::{
     nav_back, nav_forward, nav_navigate, nav_reload, nav_traverse_to, nav_update_current_entry,
 };
-use super::{HistoryEntry, HistoryState, get_or_create_history_state};
+use super::{HistoryEntry, HistoryState, current_href, get_or_create_history_state};
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, define_on_global, delete_private, get_or_create_global_private_map,
-    get_private, get_prop, set_private, throw_type_error, v8_str,
+    get_private, get_prop, illegal_constructor_cb, set_private, v8_str,
 };
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -44,22 +43,6 @@ pub(super) struct NavigationTemplates {
     pub(super) change_event: v8::Global<v8::FunctionTemplate>,
     pub(super) transition: v8::Global<v8::FunctionTemplate>,
     pub(super) destination: v8::Global<v8::FunctionTemplate>,
-}
-
-fn illegal_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let name = args
-        .data()
-        .to_string(scope)
-        .map(|s| s.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "Navigation".to_string());
-    throw_type_error(
-        scope,
-        &format!("Failed to construct '{name}': Illegal constructor"),
-    );
 }
 
 pub(super) fn store_nav_state_value(
@@ -91,7 +74,7 @@ pub(super) fn delete_nav_state_values(scope: &mut v8::PinScope, ids: &[u32]) {
 }
 
 pub(super) fn sync_initial_url(scope: &mut v8::PinScope, st: &mut HistoryState) {
-    let cur_href = location::current_href(scope);
+    let cur_href = current_href(scope);
     if cur_href != "about:blank"
         && st.entries.len() == 1
         && st.index == 0
@@ -386,7 +369,7 @@ fn ensure_templates(scope: &mut v8::PinScope) {
         scope,
         "Navigation",
         0,
-        illegal_ctor,
+        illegal_constructor_cb,
         Some(InterfaceId::EventTarget),
     ) else {
         return;
@@ -466,7 +449,7 @@ fn ensure_templates(scope: &mut v8::PinScope) {
         scope,
         "NavigationHistoryEntry",
         0,
-        illegal_ctor,
+        illegal_constructor_cb,
         Some(InterfaceId::EventTarget),
     ) else {
         return;
@@ -505,12 +488,22 @@ fn ensure_templates(scope: &mut v8::PinScope) {
     add_getter(scope, change_t, None, "navigationType", ncece_get_nav_type);
     add_getter(scope, change_t, None, "from", ncece_get_from);
 
-    let Some(trans_t) = init_named_template(scope, "NavigationTransition", 0, illegal_ctor, None)
-    else {
+    let Some(trans_t) = init_named_template(
+        scope,
+        "NavigationTransition",
+        0,
+        illegal_constructor_cb,
+        None,
+    ) else {
         return;
     };
-    let Some(dest_t) = init_named_template(scope, "NavigationDestination", 0, illegal_ctor, None)
-    else {
+    let Some(dest_t) = init_named_template(
+        scope,
+        "NavigationDestination",
+        0,
+        illegal_constructor_cb,
+        None,
+    ) else {
         return;
     };
 
@@ -573,15 +566,11 @@ fn install_ctor_from_slot(
     if let Some(n) = v8_str(scope, name) {
         func.set_name(n);
     }
-    if let Some(pid) = parent
-        && let Some(pctor) = WebIdlStore::get_constructor(scope, pid)
-    {
-        let _ = func.set_prototype(scope, pctor.into());
-    }
+    WebIdlStore::link_constructor(scope, func, parent, WebIdlStore::get_constructor);
     define_on_global(scope, name, func.into());
 }
 
-fn install_navigation_in_context(scope: &mut v8::PinScope) {
+fn install_constructors(scope: &mut v8::PinScope) {
     install_ctor_from_slot(scope, "Navigation", Some(InterfaceId::EventTarget), |c| {
         &c.navigation
     });
@@ -599,6 +588,10 @@ fn install_navigation_in_context(scope: &mut v8::PinScope) {
     );
     install_ctor_from_slot(scope, "NavigationTransition", None, |c| &c.transition);
     install_ctor_from_slot(scope, "NavigationDestination", None, |c| &c.destination);
+}
+
+fn install_navigation_in_context(scope: &mut v8::PinScope) {
+    install_constructors(scope);
 
     let global = scope.get_current_context().global(scope);
     let Some(gfn) = v8::Function::builder(win_get_navigation)
@@ -629,6 +622,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
 }
 
 pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
+    install_constructors(scope);
     clear_global_private_map(scope, PRIV_NAV_STATES_MAP);
     clear_global_private_map(scope, PRIV_NAV_ENTRY_CACHE);
     let global = scope.get_current_context().global(scope);

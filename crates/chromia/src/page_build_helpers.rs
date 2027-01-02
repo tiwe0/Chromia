@@ -22,6 +22,14 @@ const MAX_MODULEPRELOADS: usize = 16;
 const MAX_PRELOAD_SCRIPTS: usize = 12;
 const MAX_PRELOAD_STYLES: usize = 8;
 
+/// Treat the document as an anti-bot challenge: the navigation waits for its
+/// long timers, and the pointer moves now and then.
+pub(crate) fn enter_challenge_mode(event_loop: &mut BrowserEventLoop) {
+    let runtime = event_loop.runtime_mut();
+    runtime.set_keep_long_timers_refed(true);
+    runtime.with_scope(crate::stealth::humanize::start_soon_for_challenge);
+}
+
 /// Log known anti-bot vendor response markers for post-run observability.
 pub(crate) fn log_challenge_response_markers(resp: &crate::net::Response) {
     let h = &resp.headers;
@@ -432,7 +440,6 @@ pub(crate) async fn fetch_build_subresources(
     url: &str,
     profile: &StealthProfile,
     client: &HttpClient,
-    dom: &crate::dom::Dom,
     stylesheet_entries: &[StylesheetEntry],
     scripts: &[ScriptInfo],
     resource_hints: &ResourceHints,
@@ -446,7 +453,7 @@ pub(crate) async fn fetch_build_subresources(
     ),
     deno_core::error::AnyError,
 > {
-    let mut stylesheet_nonces = crate::net::streaming_html::collect_stylesheet_nonces(dom, url);
+    let mut stylesheet_nonces = resource_hints.stylesheet_nonces.iter();
     let mut inline_css = Vec::new();
     let css_futures: Vec<_> = stylesheet_entries
         .iter()
@@ -456,11 +463,8 @@ pub(crate) async fn fetch_build_subresources(
                 None
             }
             StylesheetEntry::External(href) => {
+                let nonce = stylesheet_nonces.next().and_then(Option::as_deref);
                 let full_url = crate::script_runner::resolve_http_url(url, href)?;
-                let nonce = stylesheet_nonces
-                    .get_mut(&full_url)
-                    .and_then(std::collections::VecDeque::pop_front)
-                    .flatten();
                 let preloaded = streaming_preloads
                     .as_mut()
                     .and_then(|p| p.take_stylesheet(&full_url));
@@ -468,7 +472,7 @@ pub(crate) async fn fetch_build_subresources(
                     && !crate::net::streaming_html::csp_allows_subresource(
                         crate::net::csp::Directive::StyleSrcElem,
                         &full_url,
-                        nonce.as_deref(),
+                        nonce,
                     )
                 {
                     return None;
@@ -723,8 +727,7 @@ pub(crate) async fn execute_build_scripts(
             crate::page_spa::set_current_script(event_loop, Some(script.node_id));
             if let Err(e) = event_loop.execute_script_with_name(&code, name) {
                 tracing::warn!(script = %name, error = %e, "Script execution error");
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(event_loop, name, &e);
+                event_loop.note_failure(name, &e);
             }
             crate::page_spa::set_current_script(event_loop, None);
         }
@@ -764,10 +767,7 @@ pub(crate) async fn execute_build_scripts(
 
         let id_t0 = sc_prof.then(Instant::now);
         if let Err(e) = drain_ready_between_scripts(event_loop).await {
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(event_loop, name, &e);
-            #[cfg(not(feature = "debug"))]
-            let _ = e;
+            event_loop.note_failure(name, &e);
         }
         if let Some(t0) = id_t0 {
             prof_interleave_us += t0.elapsed().as_micros() as u64;

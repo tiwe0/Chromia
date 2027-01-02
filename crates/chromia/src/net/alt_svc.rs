@@ -1,9 +1,10 @@
 //! Alt-Svc header parsing and caching for HTTP/3 discovery.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+
+use super::lock::lock;
 
 /// Entry in the Alt-Svc cache.
 struct AltSvcEntry {
@@ -21,19 +22,17 @@ impl AltSvcEntry {
 /// Thread-safe cache of hosts that support HTTP/3.
 #[derive(Clone, Default)]
 pub struct AltSvcCache {
-    inner: Arc<RwLock<HashMap<String, AltSvcEntry>>>,
+    inner: Arc<Mutex<HashMap<String, AltSvcEntry>>>,
 }
 
 impl AltSvcCache {
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self::default()
     }
 
     /// Look up whether a host supports h3. Returns the port if cached and not expired.
     pub async fn lookup(&self, host: &str) -> Option<u16> {
-        let cache = self.inner.read().await;
+        let cache = lock(&self.inner);
         let entry = cache.get(host)?;
         if entry.is_expired() {
             None
@@ -44,7 +43,7 @@ impl AltSvcCache {
 
     /// Insert or update h3 support for a host.
     pub async fn insert(&self, host: &str, port: u16, max_age: Duration) {
-        let mut cache = self.inner.write().await;
+        let mut cache = lock(&self.inner);
         cache.insert(
             host.to_string(),
             AltSvcEntry {

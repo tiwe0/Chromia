@@ -345,11 +345,8 @@ pub fn install(scope: &mut v8::PinScope) {
     crypto_context_hook(scope);
 }
 
-/// Restore canonical `globalThis.crypto` and `[SecureContext]` state on warm
-/// page reuse (including `http:` <-> `https:` transitions).
+/// Restore canonical `globalThis.crypto` on warm page reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     cache_native_u8_set(scope);
     install_crypto_accessor(scope);
-    let is_secure = read_is_secure_context(scope);
-    apply_secure_context(scope, is_secure);
 }

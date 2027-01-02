@@ -80,6 +80,7 @@ flowchart TB
 
 | Feature | Crate(s) | Default | Description |
 | --- | --- | --- | --- |
+| `pointer-compression` | `chromia`, `chromia_manager`, `chromia_mcp` | On | V8 heaps take about a third less memory, but those of a process share 4 GB (macOS, Linux x64). |
 | `debug` | `chromia`, `chromia_manager` | Off | Enables `Page::diagnostics`, bounded console/fetch/error telemetry, `/diagnostics` & `/preview` endpoints, and the embedded Web Inspector UI at `/ui`. |
 | `webgl-render` | `chromia` | Off | Links `glow` + system `OSMesa` software OpenGL for full WebGL pixel rendering. |
 | `blocker` | `chromia` | Off | Enables optional in-engine ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |
@@ -87,7 +88,7 @@ flowchart TB
 ## Core Capabilities
 
 ### Rendering, V8 Runtime & Zero-JS Native WebIDL
-- **V8 158 + Startup Snapshots**: Powered by `deno_core` 0.415 (`v8` 158.1) with startup snapshots enabled by default (`OnceLock` in-process plus atomic on-disk caching keyed by executable size/mtime and heap limits; disable with `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_NO_SNAPSHOT_CACHE=1`).
+- **V8 158 + Startup Snapshots**: Powered by `deno_core` 0.415 (`v8` 158.1) with startup snapshots enabled by default (`OnceLock` in-process plus atomic on-disk caching keyed by build and V8 version; disable with `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_NO_SNAPSHOT_CACHE=1`).
 - **Zero-JS Native WebIDL**: All browser APIs (`DOM`, `CSSOM`, `Events`, `Fetch`, `Streams`, `WebCrypto`, `Canvas 2D`, `WebGL`, `WebGPU`, `AudioContext`, `IndexedDB`, `Storage`, `CacheStorage`, `Workers`, `Observers`, `Range/Selection`, `Intl`) are installed directly in Rust/V8 with **zero `.js` files** under `crates/chromia/src`.
 - **Zero-Footprint Internal State**: Per-page telemetry, pending navigations, script error history, `document.cookie` writes, and CSP violations live in pure-Rust `InternalPageState` inside `OpState` (`0` non-standard globals on `globalThis`/`window`).
 - **Budgeted Layout Engine**: Custom CSS parser/selector/value/cascade modules paired with `BudgetedLayoutTree` over `taffy` 0.12 — adds a 64-entry per-node associative measurement cache (preventing exponential nested-flex blowups) and hard guards (`120,000` cache-miss steps, `120 ms` duration, `96` recursion depth).

@@ -36,17 +36,6 @@ fn backing_array<'s>(
     v8::Local::<v8::Array>::try_from(val).ok()
 }
 
-fn rect_list_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'DOMRectList': Illegal constructor",
-    );
-}
-
 fn rect_list_get_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -159,7 +148,7 @@ pub(super) fn install_rect_list(scope: &mut v8::PinScope) {
         .enumerator(rect_list_indexed_enumerator);
 
     let sym_iter = v8::Symbol::get_iterator(scope);
-    InterfaceBuilder::new(scope, InterfaceId::DomRectList, rect_list_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::DomRectList)
         .indexed_property_handler(indexed_cfg)
         .getter("length", rect_list_get_length)
         .method("item", rect_list_item, 1)

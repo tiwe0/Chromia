@@ -2,8 +2,10 @@
 //! `SourceBuffer`, `SourceBufferList`), `URL.createObjectURL(MediaSource)`,
 //! `URL.revokeObjectURL(url)`, `HTMLMediaElement` attachment/detachment,
 //! warm-reuse cleanup, zero-footprint stealth, and V8 158 weak-slot disposal.
+//! Also how long `blob:` addresses are valid.
 
 use chromia::Page;
+use chromia::js_runtime::extensions::worker_ext::get_blob_bytes;
 use chromia::stealth::presets::chrome_160_windows;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -346,6 +348,33 @@ async fn mse_zero_footprint_warm_reuse_and_clean_isolate_drop() {
     .await;
     assert_eq!(reused_ok, true);
     drop(page);
+}
+
+/// Most scripts never revoke the addresses that they make.
+#[tokio::test]
+async fn blob_addresses_end_with_their_page() {
+    const PAGE: &str = "<!doctype html><title>x</title>";
+    const MAKE: &str = "URL.createObjectURL(new Blob(['hello']))";
+    let is_there = |address: &str| get_blob_bytes(address).is_some();
+
+    let mut page = build_video_page("https://example.com/").await;
+    let first = page.evaluate(MAKE).expect("first address");
+    let revoked = page.evaluate(MAKE).expect("second address");
+    page.evaluate(&format!("URL.revokeObjectURL({revoked:?})"))
+        .expect("revoke");
+    assert!(is_there(&first) && !is_there(&revoked));
+
+    page.reset_for_reuse();
+    assert!(!is_there(&first), "the next page began");
+    page.reload_html(PAGE, "https://example.com/next");
+    let next = page.evaluate(MAKE).expect("address of the next page");
+    let other = {
+        let mut page = build_video_page("https://example.com/").await;
+        page.evaluate(MAKE).expect("address of another page")
+    };
+    assert!(is_there(&next) && !is_there(&other));
+    drop(page);
+    assert!(!is_there(&next), "the page was closed");
 }
 
 #[tokio::test]

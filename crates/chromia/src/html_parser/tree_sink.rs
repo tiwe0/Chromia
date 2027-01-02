@@ -1,15 +1,14 @@
-use crate::dom::Dom;
+use super::{Allowed, NewScripts};
 use crate::dom::node::*;
+use crate::dom::{Dom, Name};
 use html5ever::Attribute as H5Attribute;
-use html5ever::ExpandedName;
 use html5ever::QualName as H5QualName;
-use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
-use html5ever::{local_name, ns};
+use html5ever::tree_builder::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::{LocalName, Namespace, local_name, ns};
 use std::borrow::Cow;
-use std::cell::UnsafeCell;
-use std::collections::HashMap;
+use std::cell::{RefCell, UnsafeCell};
 
-/// TreeSink implementation that builds a chromia DOM.
+/// TreeSink implementation that builds a tree in a chromia DOM.
 ///
 /// Uses `UnsafeCell` because html5ever's `TreeSink` trait takes `&self`
 /// but tree building inherently requires mutation.
@@ -20,29 +19,30 @@ use std::collections::HashMap;
 /// thread for the lifetime of the parse. html5ever calls `TreeSink`
 /// methods serially from that thread — never concurrently, never
 /// reentrantly — and the references handed out by `dom()` / `dom_mut()`
-/// / `names()` / `names_mut()` are never aliased across an html5ever
-/// callback boundary (each callback grabs a fresh borrow, uses it,
-/// drops it before returning). So even though we hand out `&mut` from
-/// `&self`, no two live references to the inner data ever overlap.
+/// are never aliased across an html5ever callback boundary (each callback
+/// grabs a fresh borrow, uses it, drops it before returning). So even
+/// though we hand out `&mut` from `&self`, no two live references to the
+/// inner data ever overlap.
 ///
 /// `UnsafeCell` is *not* `Sync`, so the type system already prevents
 /// cross-thread use. The remaining obligation is single-threaded
 /// non-aliasing, which the parser driver guarantees.
-pub struct DomTreeSink {
-    dom: UnsafeCell<Dom>,
-    quirks_mode: UnsafeCell<QuirksMode>,
-    /// Maps NodeId → original html5ever QualName so elem_name() can return
-    /// proper ExpandedName references (required for SVG/MathML integration points
-    /// and doctype processing).
-    names: UnsafeCell<HashMap<NodeId, H5QualName>>,
+pub struct DomTreeSink<'d> {
+    dom: UnsafeCell<&'d mut Dom>,
+    /// The node that the document goes below.
+    root: NodeId,
+    allowed: Allowed,
+    /// The templates that became shadow roots, which are in no tree.
+    used_templates: RefCell<Vec<NodeId>>,
 }
 
-impl DomTreeSink {
-    pub fn new() -> Self {
+impl<'d> DomTreeSink<'d> {
+    pub fn new(dom: &'d mut Dom, root: NodeId, allowed: Allowed) -> Self {
         Self {
-            dom: UnsafeCell::new(Dom::new()),
-            quirks_mode: UnsafeCell::new(QuirksMode::NoQuirks),
-            names: UnsafeCell::new(HashMap::new()),
+            dom: UnsafeCell::new(dom),
+            root,
+            allowed,
+            used_templates: RefCell::default(),
         }
     }
 
@@ -67,90 +67,95 @@ impl DomTreeSink {
         // SAFETY: see `DomTreeSink` doc comment.
         unsafe { &mut *self.dom.get() }
     }
-
-    fn names(&self) -> &HashMap<NodeId, H5QualName> {
-        // SAFETY: see `DomTreeSink` doc comment.
-        unsafe { &*self.names.get() }
-    }
-
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "single-threaded non-reentrant parser; &mut-from-&self is sound (see DomTreeSink SAFETY)"
-    )]
-    fn names_mut(&self) -> &mut HashMap<NodeId, H5QualName> {
-        // SAFETY: see `DomTreeSink` doc comment.
-        unsafe { &mut *self.names.get() }
-    }
 }
 
-impl Default for DomTreeSink {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn convert_qualname(name: &H5QualName) -> QualName {
-    let ns_str = name.ns.to_string();
-    let ns = if ns_str.is_empty() || ns_str == "http://www.w3.org/1999/xhtml" {
-        None
-    } else {
-        Some(ns_str)
-    };
+fn convert_qualname(name: H5QualName) -> QualName {
+    let is_named = |text: &&str| !text.is_empty();
     QualName {
-        ns,
-        local: name.local.to_string(),
+        ns: Some(&*name.ns)
+            .filter(|ns| is_named(ns) && name.ns != ns!(html))
+            .map(Name::from),
+        prefix: name.prefix.as_deref().filter(is_named).map(Name::from),
+        local: name.local.into(),
+    }
+}
+
+/// The name that the parser knows an element by.
+#[derive(Debug)]
+pub struct ParserName {
+    ns: Namespace,
+    local: LocalName,
+}
+
+impl From<&QualName> for ParserName {
+    fn from(name: &QualName) -> Self {
+        Self {
+            ns: name.ns.as_deref().map_or(ns!(html), Namespace::from),
+            local: name.local.0.clone(),
+        }
+    }
+}
+
+impl ElemName for ParserName {
+    fn ns(&self) -> &Namespace {
+        &self.ns
+    }
+
+    fn local_name(&self) -> &LocalName {
+        &self.local
     }
 }
 
 fn convert_attrs(attrs: Vec<H5Attribute>) -> Vec<Attribute> {
     attrs
         .into_iter()
-        .map(|a| {
-            let ns_str = a.name.ns.to_string();
-            Attribute {
-                name: QualName {
-                    ns: if ns_str.is_empty() {
-                        None
-                    } else {
-                        Some(ns_str)
-                    },
-                    local: a.name.local.to_string(),
-                },
-                value: a.value.to_string(),
-            }
+        .map(|a| Attribute {
+            name: convert_qualname(a.name),
+            value: a.value.to_string(),
         })
         .collect()
 }
 
-impl TreeSink for DomTreeSink {
-    type Handle = NodeId;
-    type Output = Dom;
-    type ElemName<'a> = ExpandedName<'a>;
+/// Add `text` to the node `id` if that holds text.
+fn append_to_text(dom: &mut Dom, id: Option<NodeId>, text: &str) -> bool {
+    match id.and_then(|id| dom.get_mut(id)).map(|n| &mut n.data) {
+        Some(NodeData::Text(existing)) => {
+            existing.push_str(text);
+            true
+        }
+        _ => false,
+    }
+}
 
-    fn finish(self) -> Self::Output {
-        self.dom.into_inner()
+impl TreeSink for DomTreeSink<'_> {
+    type Handle = NodeId;
+    type Output = ();
+    type ElemName<'a>
+        = ParserName
+    where
+        Self: 'a;
+
+    fn finish(self) {
+        for &template in self.used_templates.borrow().iter() {
+            self.dom_mut().remove(template);
+        }
     }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}
 
     fn get_document(&self) -> NodeId {
-        NodeId::DOCUMENT
+        self.root
     }
 
-    fn elem_name<'a>(&'a self, target: &'a NodeId) -> ExpandedName<'a> {
-        if let Some(qn) = self.names().get(target) {
-            ExpandedName {
-                ns: &qn.ns,
-                local: &qn.local,
-            }
-        } else {
-            // Fallback for nodes not in our map (e.g. document node)
-            static NS: markup5ever::Namespace = ns!(html);
-            static LOCAL: markup5ever::LocalName = local_name!("");
-            ExpandedName {
-                ns: &NS,
-                local: &LOCAL,
-            }
+    fn elem_name<'a>(&'a self, target: &'a NodeId) -> ParserName {
+        let element = self.dom().get(*target).and_then(|node| node.as_element());
+        match element {
+            Some(element) => ParserName::from(&element.name),
+            // Such as the document.
+            None => ParserName {
+                ns: ns!(html),
+                local: local_name!(""),
+            },
         }
     }
 
@@ -158,12 +163,22 @@ impl TreeSink for DomTreeSink {
         &self,
         name: H5QualName,
         attrs: Vec<H5Attribute>,
-        _flags: ElementFlags,
+        flags: ElementFlags,
     ) -> NodeId {
-        let id = self
-            .dom_mut()
-            .create_element(convert_qualname(&name), convert_attrs(attrs));
-        self.names_mut().insert(id, name);
+        let dom = self.dom_mut();
+        let id = dom.create_element(convert_qualname(name), convert_attrs(attrs));
+        if flags.template {
+            let content = dom.create_document_fragment();
+            dom.set_template_content(id, content);
+        }
+        if let Some(el) = dom.get_mut(id).and_then(|n| n.as_element_mut()) {
+            let may_run = match self.allowed.new_scripts {
+                NewScripts::None => false,
+                NewScripts::Html => el.name.is_html(),
+                NewScripts::All => true,
+            };
+            el.script_started = el.is_script() && !may_run;
+        }
         id
     }
 
@@ -187,16 +202,11 @@ impl TreeSink for DomTreeSink {
                 dom.append_child(*parent, node_id);
             }
             NodeOrText::AppendText(text) => {
-                // Merge with previous text node if possible
-                if let Some(last_child) = dom.get(*parent).and_then(|n| n.last_child)
-                    && let Some(node) = dom.get_mut(last_child)
-                    && let NodeData::Text(ref mut existing) = node.data
-                {
-                    existing.push_str(&text);
-                    return;
+                let last = dom.get(*parent).and_then(|n| n.last_child);
+                if !append_to_text(dom, last, &text) {
+                    let text_id = dom.create_text(text.to_string());
+                    dom.append_child(*parent, text_id);
                 }
-                let text_id = dom.create_text(text.to_string());
-                dom.append_child(*parent, text_id);
             }
         }
     }
@@ -227,24 +237,64 @@ impl TreeSink for DomTreeSink {
             public_id.to_string(),
             system_id.to_string(),
         );
-        dom.append_child(NodeId::DOCUMENT, doctype);
+        dom.append_child(self.root, doctype);
     }
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
-        *target
+        let dom = self.dom();
+        dom.template_content(*target).unwrap_or(*target)
+    }
+
+    fn allow_declarative_shadow_roots(&self, _intended_parent: &NodeId) -> bool {
+        self.allowed.shadow_roots
+    }
+
+    /// Make the content of `template`, which is in no tree, the shadow tree of
+    /// `host`. Returns whether the host can have one.
+    fn attach_declarative_shadow(
+        &self,
+        host: &NodeId,
+        template: &NodeId,
+        attrs: &[H5Attribute],
+    ) -> bool {
+        let value = |name: &str| {
+            let attr = attrs.iter().find(|a| &*a.name.local == name)?;
+            Some(attr.value.to_ascii_lowercase())
+        };
+        let dom = self.dom_mut();
+        let Some(mode) = value("shadowrootmode").and_then(|v| ShadowRootMode::parse(&v)) else {
+            return false;
+        };
+        if !dom.can_be_host(*host) || dom.shadow_root_of(*host).is_some() {
+            return false;
+        }
+        let options = ShadowOptions {
+            delegates_focus: value("shadowrootdelegatesfocus").is_some(),
+            manual_slots: value("shadowrootslotassignment").as_deref() == Some("manual"),
+            clonable: value("shadowrootclonable").is_some(),
+            serializable: value("shadowrootserializable").is_some(),
+            declared: true,
+        };
+        let shadow = dom.create_shadow_root(*host, mode, options);
+        dom.set_template_content(*template, shadow);
+        self.used_templates.borrow_mut().push(*template);
+        true
     }
 
     fn same_node(&self, x: &NodeId, y: &NodeId) -> bool {
         x == y
     }
 
-    fn set_quirks_mode(&self, mode: QuirksMode) {
-        // SAFETY: see `DomTreeSink` doc comment. Single-threaded
-        // parser, no concurrent access; write completes before the
-        // next TreeSink callback fires.
-        unsafe {
-            *self.quirks_mode.get() = mode;
-        }
+    fn set_quirks_mode(&self, _mode: QuirksMode) {}
+
+    fn is_mathml_annotation_xml_integration_point(&self, target: &NodeId) -> bool {
+        let element = self.dom().get(*target).and_then(|node| node.as_element());
+        let encoding = element.and_then(|el| el.attribute("encoding"));
+        encoding.is_some_and(|encoding| {
+            ["text/html", "application/xhtml+xml"]
+                .iter()
+                .any(|html| html.eq_ignore_ascii_case(encoding))
+        })
     }
 
     fn append_before_sibling(&self, sibling: &NodeId, child: NodeOrText<NodeId>) {
@@ -258,8 +308,11 @@ impl TreeSink for DomTreeSink {
                 dom.insert_before(parent, node_id, *sibling);
             }
             NodeOrText::AppendText(text) => {
-                let text_id = dom.create_text(text.to_string());
-                dom.insert_before(parent, text_id, *sibling);
+                let before = dom.get(*sibling).and_then(|n| n.prev_sibling);
+                if !append_to_text(dom, before, &text) {
+                    let text_id = dom.create_text(text.to_string());
+                    dom.insert_before(parent, text_id, *sibling);
+                }
             }
         }
     }

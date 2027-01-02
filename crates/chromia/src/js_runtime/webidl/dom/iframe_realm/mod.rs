@@ -18,17 +18,16 @@ mod load;
 mod mirror_msg;
 mod realm_init;
 
-use super::arena_ops::{get_attr, has_attr, with_dom};
+use super::arena_ops::{get_attr, with_dom};
 use super::document::iframe_doc::{
     PRIV_DOC_DEFAULT_VIEW, root_document_id, set_iframe_document_html,
 };
 use super::wrapper::{get_cached_wrapper, is_iframe_doc, try_node_id, wrap_node};
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
-};
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private, v8_str};
+use crate::js_runtime::webidl::{timers, window_env};
 use deno_core::v8;
+use frame_bridge::FrameSrcClass;
 
 pub(super) const PRIV_IFRAME_CW: &str = "__bo_iframe_cw__";
 pub(super) const PRIV_IFRAME_CD: &str = "__bo_iframe_cd__";
@@ -36,93 +35,6 @@ pub(super) const PRIV_IFRAME_ANCHOR: &str = "__bo_iframe_anchor__";
 const PRIV_IFRAME_SRCDOC_PROC: &str = "__bo_iframe_srcdoc_proc__";
 pub(super) const PRIV_IFRAME_LOADED_SRC: &str = "__bo_iframe_loaded_src__";
 pub(super) const PRIV_IFRAME_IS_XO: &str = "__bo_iframe_is_xo__";
-
-// ---------------------------------------------------------------------------
-// Origin classification & cross-origin `SecurityError` `v8::Proxy`
-// ---------------------------------------------------------------------------
-
-fn extract_http_origin(u: &str) -> String {
-    if let Ok(parsed) = url::Url::parse(u)
-        && matches!(parsed.scheme(), "http" | "https")
-    {
-        return parsed.origin().ascii_serialization().to_ascii_lowercase();
-    }
-    "null".to_string()
-}
-
-fn read_iframe_raw_src(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) -> String {
-    if let Some(id) = try_node_id(scope, iframe_el.into())
-        && let Some(attr) = with_dom(scope, |dom| get_attr(dom, id, "src")).flatten()
-    {
-        return attr;
-    }
-    String::new()
-}
-
-fn read_parent_location_href(
-    scope: &mut v8::PinScope,
-    parent_win: v8::Local<v8::Object>,
-) -> String {
-    v8::tc_scope!(let tc, scope);
-    get_prop(tc, parent_win, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "href"))
-        .and_then(|v| to_rust_string(tc, v))
-        .unwrap_or_default()
-}
-
-pub(super) enum IframeSrcClass {
-    BlankOrInline,
-    SameOriginUrl(String),
-    CrossOrigin { parent_origin: String },
-}
-
-pub(super) fn classify_iframe_src(
-    scope: &mut v8::PinScope,
-    parent_win: v8::Local<v8::Object>,
-    iframe_el: v8::Local<v8::Object>,
-) -> IframeSrcClass {
-    if let Some(id) = try_node_id(scope, iframe_el.into())
-        && with_dom(scope, |dom| has_attr(dom, id, "srcdoc")).unwrap_or(false)
-    {
-        return IframeSrcClass::BlankOrInline;
-    }
-    let raw = read_iframe_raw_src(scope, iframe_el);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return IframeSrcClass::BlankOrInline;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "about:blank" || lower == "about:srcdoc" || lower.starts_with("javascript:") {
-        return IframeSrcClass::BlankOrInline;
-    }
-
-    let parent_href = read_parent_location_href(scope, parent_win);
-    let parent_origin = extract_http_origin(&parent_href);
-
-    let resolved = if trimmed.contains(':')
-        && trimmed.split(':').next().is_some_and(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        }) {
-        trimmed.to_string()
-    } else if let Ok(base) = url::Url::parse(&parent_href) {
-        base.join(trimmed)
-            .map(String::from)
-            .unwrap_or_else(|_| trimmed.to_string())
-    } else {
-        trimmed.to_string()
-    };
-
-    let src_origin = extract_http_origin(&resolved);
-    // Opaque origins ("null", e.g. `data:` inside `about:blank`) are NEVER same-origin.
-    if src_origin != "null" && src_origin == parent_origin {
-        IframeSrcClass::SameOriginUrl(resolved)
-    } else {
-        IframeSrcClass::CrossOrigin { parent_origin }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Core `HTMLIFrameElement` accessors (`contentWindow`, `contentDocument`, `srcdoc`)
@@ -162,7 +74,14 @@ pub(super) fn is_iframe_connected(scope: &v8::PinScope, iframe_el: v8::Local<v8:
         .is_some_and(|doc_id| doc_id == NodeId::DOCUMENT.to_raw() || is_iframe_doc(scope, doc_id))
 }
 
-fn clear_iframe_realm_slots(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) {
+/// Take leave of the window in a frame, and of the frames in it. Their timers and
+/// messages do not arrive any more.
+fn close_frame(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) {
+    if let Some(window) = context_of_frame(scope, iframe_el) {
+        let scope = &mut v8::ContextScope::new(scope, window);
+        window_env::close(scope);
+        stop_frame(scope, iframe_el);
+    }
     delete_private(scope, iframe_el, PRIV_IFRAME_CW);
     delete_private(scope, iframe_el, PRIV_IFRAME_CD);
     delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
@@ -170,6 +89,25 @@ fn clear_iframe_realm_slots(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::O
     delete_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC);
     delete_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC);
     delete_private(scope, iframe_el, load::PRIV_IFRAME_LOAD_GEN);
+}
+
+/// End what the scripts of a frame have begun. `scope` is in its window.
+fn stop_frame(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) {
+    timers::forget_all(scope);
+    let document = get_private(scope, iframe_el, PRIV_IFRAME_CD);
+    if let Some(document) = document.and_then(|document| try_node_id(scope, document)) {
+        close_frames_in(scope, document);
+    }
+}
+
+/// The context of the scripts in a frame, if it is one of this isolate.
+fn context_of_frame<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    iframe_el: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    let anchor = get_private(scope, iframe_el, PRIV_IFRAME_ANCHOR)?;
+    let anchor = v8::Local::<v8::Object>::try_from(anchor).ok()?;
+    anchor.get_creation_context(scope)
 }
 
 /// Read `iframe.srcdoc` from the underlying DOM attribute.
@@ -200,19 +138,18 @@ fn apply_srcdoc_into_existing_realm(
         set_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC, s.into());
     }
 
+    let Some(window) = context_of_frame(scope, iframe_el) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, window);
+    stop_frame(scope, iframe_el);
     if let Some(doc_obj) = get_private(scope, iframe_el, PRIV_IFRAME_CD)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
     {
         set_iframe_document_html(scope, doc_obj, new_srcdoc);
     }
-
-    if !new_srcdoc.is_empty()
-        && let Some(anchor) = get_private(scope, iframe_el, PRIV_IFRAME_ANCHOR)
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        && let Some(child_ctx) = anchor.get_creation_context(scope)
-    {
-        let cs = &mut v8::ContextScope::new(scope, child_ctx);
-        mirror_msg::eval_html_scripts_in_child(cs, new_srcdoc, None);
+    if !new_srcdoc.is_empty() {
+        mirror_msg::eval_html_scripts_in_child(scope, new_srcdoc, None);
     }
 }
 
@@ -230,7 +167,7 @@ pub(crate) fn on_iframe_srcdoc_set<'s>(
         {
             // `srcdoc` overrides a prior cross-origin `src`: drop stale XO proxy so
             // the next `contentWindow`/`contentDocument` materializes a fresh realm.
-            clear_iframe_realm_slots(scope, iframe_el);
+            close_frame(scope, iframe_el);
         } else {
             apply_srcdoc_into_existing_realm(scope, iframe_el, new_srcdoc);
         }
@@ -262,7 +199,8 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
         return Some(v8::null(scope).into());
     }
     let parent_win = owner_window_of(scope, iframe_el);
-    let src_class = classify_iframe_src(scope, parent_win, iframe_el);
+    let src_class = try_node_id(scope, iframe_el.into())
+        .and_then(|id| frame_bridge::classify_iframe_node(scope, id))?;
 
     if let Some(existing_cw) = get_private(scope, iframe_el, PRIV_IFRAME_CW)
         && existing_cw.is_object()
@@ -270,8 +208,8 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
         let was_xo = get_private(scope, iframe_el, PRIV_IFRAME_IS_XO)
             .map(|v| v.boolean_value(scope))
             .unwrap_or(false);
-        if let IframeSrcClass::CrossOrigin { parent_origin } = src_class {
-            if !was_xo && let Some(proxy) = load::make_cross_origin_proxy(scope, &parent_origin) {
+        if !src_class.is_same_origin() {
+            if !was_xo && let Some(proxy) = load::make_cross_origin_proxy(scope, parent_win) {
                 set_private(scope, iframe_el, PRIV_IFRAME_CW, proxy.into());
                 set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
                 delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
@@ -288,7 +226,7 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
             return Some(existing_cw);
         }
         let src_changed = match &src_class {
-            IframeSrcClass::SameOriginUrl(cur_url) => {
+            FrameSrcClass::SameOriginUrl(cur_url) => {
                 let loaded = get_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC)
                     .filter(|v| v.is_string())
                     .map(|v| v.to_rust_string_lossy(scope))
@@ -300,7 +238,7 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
         if was_xo || src_changed {
             // Transitioned from cross-origin or mutated same-origin `src`:
             // drop stale realm slots and materialize a fresh realm below.
-            clear_iframe_realm_slots(scope, iframe_el);
+            close_frame(scope, iframe_el);
         } else {
             let cur_srcdoc = get_iframe_srcdoc(scope, iframe_el);
             if !cur_srcdoc.is_empty() {
@@ -311,8 +249,8 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
     }
 
     // Fresh materialization
-    if let IframeSrcClass::CrossOrigin { parent_origin } = src_class {
-        let proxy = load::make_cross_origin_proxy(scope, &parent_origin)?;
+    if !src_class.is_same_origin() {
+        let proxy = load::make_cross_origin_proxy(scope, parent_win)?;
         set_private(scope, iframe_el, PRIV_IFRAME_CW, proxy.into());
         set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
         set_private(
@@ -326,7 +264,7 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
 
     let initial_srcdoc = get_iframe_srcdoc(scope, iframe_el);
     let same_origin_src = match &src_class {
-        IframeSrcClass::SameOriginUrl(u) => Some(u.as_str()),
+        FrameSrcClass::SameOriginUrl(u) => Some(u.as_str()),
         _ => None,
     };
 
@@ -373,31 +311,34 @@ pub(crate) fn get_iframe_content_document<'s>(
 // Lifecycle hooks (removal GC cleanup & append `load` event scheduling)
 // ---------------------------------------------------------------------------
 
-fn clear_removed_iframe_slots(scope: &mut v8::PinScope, removed_id: u32) {
-    for id in collect_iframe_node_ids(scope, removed_id) {
-        if let Some(obj) = get_cached_wrapper(scope, id) {
-            clear_iframe_realm_slots(scope, obj);
-        }
+/// The `<iframe>` `id` came into `document`, that of the page or of a frame.
+pub(crate) fn frame_came(scope: &mut v8::PinScope, document: u32, id: u32) {
+    let window = if document == NodeId::DOCUMENT.to_raw() {
+        Some(scope.get_current_context().global(scope))
+    } else {
+        wrap_node(scope, document)
+            .and_then(|document| get_private(scope, document, PRIV_DOC_DEFAULT_VIEW))
+            .and_then(|window| v8::Local::<v8::Object>::try_from(window).ok())
+    };
+    if let Some(window) = window
+        && let Some(frame) = wrap_node(scope, id)
+    {
+        load::schedule_iframe_load(scope, window, frame);
     }
 }
 
-/// Clear realm slots on any `<iframe>` elements within `removed_id` so
-/// detached iframe realms are eligible for immediate V8 GC.
-pub(crate) fn unregister_removed_iframes(scope: &mut v8::PinScope, removed_id: u32) {
-    clear_removed_iframe_slots(scope, removed_id);
+/// The `<iframe>` `id` left its document.
+pub(crate) fn frame_left(scope: &mut v8::PinScope, id: u32) {
+    if let Some(frame) = get_cached_wrapper(scope, id) {
+        close_frame(scope, frame);
+    }
 }
 
-/// Clear realm slots on any nested `<iframe>` elements within `removed_id`
-/// inside an outer iframe document.
-pub(crate) fn unregister_nested_iframes(
-    scope: &mut v8::PinScope,
-    iframe_doc_id: u32,
-    removed_id: u32,
-) {
-    if iframe_doc_id == NodeId::DOCUMENT.to_raw() || !is_iframe_doc(scope, iframe_doc_id) {
-        return;
+/// Close the frames in the tree below `root`, which has left its document.
+pub(crate) fn close_frames_in(scope: &mut v8::PinScope, root: u32) {
+    for id in collect_iframe_node_ids(scope, root) {
+        frame_left(scope, id);
     }
-    clear_removed_iframe_slots(scope, removed_id);
 }
 
 fn collect_iframe_node_ids(scope: &v8::PinScope, root_id: u32) -> Vec<u32> {
@@ -427,29 +368,6 @@ fn collect_iframe_node_ids(scope: &v8::PinScope, root_id: u32) -> Vec<u32> {
         out
     })
     .unwrap_or_default()
-}
-
-/// Schedule async `load` events for any connected `<iframe>` elements within
-/// `node_obj` appended into the main document (`window[0..N]` and
-/// `window.length` update live via `WindowProperties` in `window_chrome.rs`).
-pub(crate) fn register_appended_iframes(scope: &mut v8::PinScope, node_obj: v8::Local<v8::Object>) {
-    let win = scope.get_current_context().global(scope);
-    let Some(root_id) = try_node_id(scope, node_obj.into()) else {
-        if WebIdlStore::is_instance(scope, node_obj.into(), InterfaceId::HtmlIFrameElement)
-            && is_iframe_connected(scope, node_obj)
-        {
-            load::schedule_iframe_load(scope, win, node_obj);
-        }
-        return;
-    };
-    let ids = collect_iframe_node_ids(scope, root_id);
-    for id in ids {
-        if let Some(ifr) = wrap_node(scope, id)
-            && is_iframe_connected(scope, ifr)
-        {
-            load::schedule_iframe_load(scope, win, ifr);
-        }
-    }
 }
 
 /// Schedule async `load` events for any connected nested `<iframe>` elements

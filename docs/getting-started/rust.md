@@ -35,6 +35,7 @@ Optional Cargo features on `chromia`:
 
 | Feature | Default | Purpose |
 | --- | --- | --- |
+| `pointer-compression` | On | V8 heaps take about a third less memory, but those of a process share 4 GB (macOS, Linux x64). |
 | `debug` | Off | Enables `Page::diagnostics`, bounded console/fetch/layout telemetry (`DiagnosticsSnapshot`). |
 | `webgl-render` | Off | Links `glow` + system `OSMesa` software OpenGL for pixel-backed WebGL. |
 | `blocker` | Off | Enables optional ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |
@@ -86,7 +87,7 @@ cargo run --release -p chromia --example getting_started -- https://example.com
 | `Page::navigate(url, profile, max_iter)` | Cold humanized navigation (`max_iter` bounds redirect/retry loops; `5` is a good default). |
 | `Page::navigate_pure(...)` | Non-humanized variant for deterministic offline tests. |
 | `Page::from_html(html, Some(profile))` | Render a local HTML string without network I/O. |
-| `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | Current URL, `document.title`, `outerHTML`, and script/style-stripped visible text. |
+| `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | Current URL, `document.title`, `outerHTML`, and the text that a person sees. |
 | `page.text_of(selector)` / `page.has_element(selector)` | CSS selector text lookup (`Option<String>`) and existence check. |
 | `page.evaluate(js)` / `page.evaluate_with_options(js, await_promise, timeout)` | Sync or Promise-awaiting JS execution in the page realm. |
 | `page.evaluate_json(js)` / `page.evaluate_json_with_options(...)` / `evaluate_json_in_frame(...)` | Native V8 C++ `v8::json::stringify` evaluation returning `serde_json::Value` (zero JS wrapper, immune to tampered `window.JSON.stringify`). |

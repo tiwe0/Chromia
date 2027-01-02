@@ -265,17 +265,6 @@ pub(super) fn abort_controller_signal(
     let _ = abort_fn.call(tc, ac.into(), &[reason]);
 }
 
-fn wsc_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'WritableStreamDefaultController': Illegal constructor",
-    );
-}
-
 fn wsc_get_signal<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -753,13 +742,8 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("write", wsw_write, 0)
         .finish();
 
-    InterfaceBuilder::new(
-        scope,
-        InterfaceId::WritableStreamDefaultController,
-        wsc_ctor,
-        0,
-    )
-    .getter("signal", wsc_get_signal)
-    .method("error", wsc_error, 0)
-    .finish();
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::WritableStreamDefaultController)
+        .getter("signal", wsc_get_signal)
+        .method("error", wsc_error, 0)
+        .finish();
 }

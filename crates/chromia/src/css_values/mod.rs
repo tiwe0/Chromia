@@ -7,6 +7,7 @@
 pub mod calc;
 pub mod error;
 pub mod parse;
+mod parse_text;
 pub mod property;
 pub mod types;
 

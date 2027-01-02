@@ -7,7 +7,7 @@ use crate::css_values::types::display::Position;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::bloom::AncestorMask;
-use crate::layout::engine::{LAYOUT_BUILD_LIMIT, LayoutEngine};
+use crate::layout::engine::LayoutEngine;
 use crate::layout::fast_hash::{DenseBitSet, FastMap, FastSet};
 use crate::layout::invalidation::StyleInvalidationFlags;
 use crate::layout::resolve::ResolveContext;
@@ -201,7 +201,6 @@ impl LayoutEngine {
         let mut direct_dom_children_map: FastMap<u32, Vec<NodeId>> = FastMap::default();
         let mut non_direct_cb = DenseBitSet::default();
         let mut escaped_subtree = DenseBitSet::default();
-        let mut steps: usize = 0;
 
         while let Some(work) = stack.pop() {
             match work {
@@ -216,13 +215,6 @@ impl LayoutEngine {
                 } => {
                     if !self.visited.insert(node_id.to_raw() as usize) {
                         continue;
-                    }
-                    steps += 1;
-                    if steps > LAYOUT_BUILD_LIMIT {
-                        panic!(
-                            "Layout build cycle from {:?} — exceeded {} steps",
-                            root, LAYOUT_BUILD_LIMIT
-                        );
                     }
                     let Some(node) = dom.get(node_id) else {
                         continue;

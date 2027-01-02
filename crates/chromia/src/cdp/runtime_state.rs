@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use crate::cdp::types::{CdpEventOut, ExceptionDetails, ExecutionContextDesc, RemoteObject};
 use crate::host::HostError;
 use crate::js_runtime::webidl::builder::{
-    get_or_create_global_private_map, get_prop, to_rust_string, v8_str,
+    clear_global_private_map, get_or_create_global_private_map, get_prop, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::wrapper::try_node_id;
 
@@ -106,6 +106,28 @@ pub(crate) fn with_cdp_state_mut<R>(
     }
     let st = borrowed.borrow_mut::<CdpRuntimeState>();
     f(st)
+}
+
+/// Forget all that belongs to the document that leaves the page: the objects that
+/// clients know, the isolated worlds and the promises that they wait for. The
+/// numbers go on, so that none of them stands for something new.
+pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
+    with_cdp_state_mut(scope, |st| {
+        *st = CdpRuntimeState {
+            default_context_id: st.default_context_id,
+            next_context_id: st.next_context_id,
+            active_context_id: st.default_context_id,
+            next_handle_seq: st.next_handle_seq,
+            next_exception_id: st.next_exception_id,
+            next_pending_eval_id: st.next_pending_eval_id,
+            event_sink: st.event_sink.take(),
+            hooks_installed: st.hooks_installed,
+            ..CdpRuntimeState::default()
+        };
+    });
+    for map in [PRIV_CDP_HANDLES, PRIV_CDP_WORLDS, PRIV_CDP_PENDING] {
+        clear_global_private_map(scope, map);
+    }
 }
 
 /// Emit a [`CdpEventOut`] to the attached sink, silently dropping closed sinks.

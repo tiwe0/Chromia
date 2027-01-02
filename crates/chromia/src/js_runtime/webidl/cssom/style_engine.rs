@@ -2,17 +2,21 @@
 //! inline `DomState` synchronization, and computed-style cascade resolution.
 
 use super::adopted::collect_adopted_sheets_for_doc;
-use super::blink_props::{is_color_property, resolve_system_color};
 use super::compiled_index::{CompiledCssomIndex, ComputedCacheEpoch};
+use super::computed_value::{finish, used_margin};
 use super::css_namespace::lookup_registered_property;
 use super::layout_invalidation::inline_layout_decls_changed;
 use super::media_query::MediaEnv;
-use crate::css_values::calc::resolve_computed_value;
+use crate::css_selectors::completely;
 use crate::css_values::types::length::CalcContext;
-use crate::dom::node::{Attribute, NodeId, QualName};
+use crate::dom::node::{NodeId, QualName};
 use crate::js_runtime::extensions::layout_ext::css_default;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::{DomState, root_document_id};
+use crate::js_runtime::webidl::dom::arena_ops::{set_attr, with_dom_mut};
+use crate::js_runtime::webidl::dom::element_attrs::report_attribute_change;
+use crate::js_runtime::webidl::dom::style_epoch::Place;
+use crate::js_runtime::webidl::dom::wrapper::wrap_node;
 use crate::layout::fast_hash::FastMap;
 use deno_core::{JsRuntime, v8};
 use std::sync::Arc;
@@ -65,7 +69,9 @@ impl DeclList {
             let name = normalize_css_name(raw_name);
             let rhs = trimmed[colon + 1..].trim();
             let (val, important) = strip_important_suffix(rhs);
-            if val.is_empty() {
+            let is_outranked =
+                !important && out.decls.iter().any(|d| d.important && d.name == name);
+            if val.is_empty() || is_outranked {
                 continue;
             }
             out.upsert(name, val.to_string(), important);
@@ -140,8 +146,7 @@ impl DeclList {
         if clean_val.is_empty() {
             return !self.remove_property(&name).is_empty();
         }
-        self.upsert(name, clean_val.to_string(), important || has_inline_imp);
-        true
+        self.upsert(name, clean_val.to_string(), important || has_inline_imp)
     }
 
     /// Remove a declaration and return its previous value (or `""`).
@@ -154,16 +159,23 @@ impl DeclList {
         }
     }
 
-    fn upsert(&mut self, name: String, value: String, important: bool) {
-        if let Some(existing) = self.decls.iter_mut().find(|d| d.name == name) {
-            existing.value = value;
-            existing.important = important;
-        } else {
-            self.decls.push(CssDecl {
-                name,
-                value,
-                important,
-            });
+    /// Returns `true` if modified.
+    fn upsert(&mut self, name: String, value: String, important: bool) -> bool {
+        let decl = CssDecl {
+            name,
+            value,
+            important,
+        };
+        match self.decls.iter_mut().find(|d| d.name == decl.name) {
+            Some(existing) if *existing == decl => false,
+            Some(existing) => {
+                *existing = decl;
+                true
+            }
+            None => {
+                self.decls.push(decl);
+                true
+            }
         }
     }
 }
@@ -295,62 +307,32 @@ pub(super) fn read_inline_decls(scope: &mut v8::PinScope, node_id: i32) -> DeclL
     DeclList::parse(raw)
 }
 
-/// Write a [`DeclList`] back to an element's `style` attribute in `DomState`
-/// and invalidate layout ONLY if a layout-affecting declaration (or `--*`
-/// custom property, or a CSS `[style]` selector) actually changed on a
-/// connected element.
+/// Write `decls` as the `style` attribute of an element, and report that.
+/// Layout is only invalidated if a layout-affecting declaration (or `--*`
+/// custom property, or a CSS `[style]` selector) changed on an element with a
+/// [`Place`].
 pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: &DeclList) {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::WriteInlineDecls);
-    if node_id < 0 {
-        return;
-    }
-    let css_text = decls.serialize();
-    let op_state_rc = JsRuntime::op_state_from(scope);
-    let mut op_state = op_state_rc.borrow_mut();
-    let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
+    let Ok(id) = u32::try_from(node_id) else {
         return;
     };
-    let id = NodeId::from_raw(node_id as u32);
-    let Some(old_raw) = ds.dom.get(id).and_then(|n| n.as_element()).map(|e| {
-        e.attrs
-            .iter()
-            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-            .map(|a| a.value.clone())
-    }) else {
+    let (style, new) = (QualName::new("style"), decls.serialize());
+    let old = with_dom_mut(scope, |dom| set_attr(dom, id, style.clone(), new.clone()));
+    let Some(old) = old.flatten() else {
         return;
     };
-    let unchanged = match old_raw.as_deref() {
-        None => css_text.is_empty(),
-        Some(prev) => !css_text.is_empty() && prev == css_text,
-    };
-    if unchanged {
-        return;
-    }
-    // Always invalidate cached computed styles on inline mutations (including
-    // paint-only properties and detached elements).
-    ds.bump_computed_style_epoch();
-    let layout_changed = inline_layout_decls_changed(old_raw.as_deref(), decls);
-    if let Some(elem) = ds.dom.get_mut(id).and_then(|n| n.as_element_mut()) {
-        if css_text.is_empty() {
-            elem.attrs
-                .retain(|a| !a.name.local.eq_ignore_ascii_case("style"));
-        } else if let Some(attr) = elem
-            .attrs
-            .iter_mut()
-            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-        {
-            attr.value = css_text;
-        } else {
-            elem.attrs.push(Attribute {
-                name: QualName::new("style"),
-                value: css_text,
-            });
-        }
-    }
-    if let Some(root_doc) = root_document_id(&ds.dom, id)
-        && (layout_changed || ds.attr_affects_layout(root_doc, "style"))
+    let layout_changed = inline_layout_decls_changed(old.as_deref(), decls);
+    if let Some(ds) = JsRuntime::op_state_from(scope)
+        .borrow_mut()
+        .try_borrow_mut::<DomState>()
+        && let Some(place) = Place::of(ds, NodeId::from_raw(id))
+        && (layout_changed || ds.attr_affects_layout(place.document, "style"))
     {
-        ds.layout_engine.mark_node_style_dirty(id);
+        let (id, values) = (NodeId::from_raw(id), [old.as_deref(), Some(&new)]);
+        (ds.layout_engine).attribute_changed(&ds.dom, id, "style", values, true);
+    }
+    if let Some(el) = wrap_node(scope, id) {
+        report_attribute_change(scope, el, id, &style, old.as_deref(), Some(&new));
     }
 }
 
@@ -407,19 +389,6 @@ const INHERITED_PROPS: &[&str] = &[
     "text-decoration-color",
 ];
 
-fn finalize_computed_value(property: &str, raw: &str, ctx: &CalcContext) -> String {
-    if property.starts_with("--") {
-        return raw.trim().to_string();
-    }
-    let resolved = resolve_computed_value(raw, ctx);
-    if is_color_property(property)
-        && let Some(sys) = resolve_system_color(&resolved)
-    {
-        return sys.to_string();
-    }
-    resolved
-}
-
 pub(super) fn read_element_context(
     scope: &mut v8::PinScope,
     node_id: i32,
@@ -474,11 +443,12 @@ fn get_or_resolve_node_decls(
     } else {
         crate::layout::bloom::AncestorMask::EMPTY
     };
-    let resolved = Arc::new(
+    let (resolved, is_complete) = completely(|| {
         env.cssom_index
-            .resolve_node_own_decls(&ds.dom, node_id, pseudo, anc_mask),
-    );
-    if env.use_cache {
+            .resolve_node_own_decls(&ds.dom, node_id, pseudo, anc_mask)
+    });
+    let resolved = Arc::new(resolved);
+    if env.use_cache && is_complete {
         ds.computed_style_cache.insert_node_decls(
             root_raw,
             node_raw,
@@ -547,7 +517,7 @@ fn resolve_single_prop(ds: &mut DomState, env: &PropResolveCtx<'_>, q: &PropQuer
                         return default_val(cur_pseudo);
                     }
                 } else {
-                    return finalize_computed_value(q.property, trimmed, env.ctx);
+                    return finish(q.property, trimmed, env.ctx);
                 }
             }
         } else if !q.should_inherit {
@@ -577,6 +547,8 @@ fn resolve_single_prop(ds: &mut DomState, env: &PropResolveCtx<'_>, q: &PropQuer
 ///   rules -> inherited from originating element & ancestors -> registered
 ///   `initial-value` / `pseudo_css_default`.
 /// - Invalid pseudo-element (`ComputedPseudo::Invalid`): `""`.
+///
+/// Margins are those that the layout uses.
 pub(super) fn compute_single_style(
     scope: &mut v8::PinScope,
     node_id: i32,
@@ -593,6 +565,30 @@ pub(super) fn compute_single_style(
     if property.is_empty() {
         return String::new();
     }
+    if target_pseudo.is_some() || !property.starts_with("margin") {
+        return computed_style(scope, node_id, &property, target_pseudo);
+    }
+    let mut margin = |side: &str| {
+        let value = computed_style(scope, node_id, side, None);
+        let id = u32::try_from(node_id).ok();
+        id.and_then(|id| used_margin(scope, id, side, &value))
+            .unwrap_or(value)
+    };
+    if property != "margin" {
+        return margin(&property);
+    }
+    let [top, right, bottom, left] =
+        ["margin-top", "margin-right", "margin-bottom", "margin-left"].map(&mut margin);
+    serialize_box_shorthand(&top, &right, &bottom, &left)
+}
+
+/// The value of a property as the cascade gives it.
+fn computed_style(
+    scope: &mut v8::PinScope,
+    node_id: i32,
+    property: &str,
+    target_pseudo: Option<&str>,
+) -> String {
     let default_for = |prop: &str| {
         if target_pseudo.is_some() {
             pseudo_css_default(prop)
@@ -603,7 +599,7 @@ pub(super) fn compute_single_style(
 
     let is_custom = property.starts_with("--");
     let js_reg = if is_custom {
-        lookup_registered_property(scope, &property)
+        lookup_registered_property(scope, property)
     } else {
         None
     };
@@ -613,7 +609,7 @@ pub(super) fn compute_single_style(
         if is_custom {
             return js_reg.and_then(|r| r.initial_value).unwrap_or_default();
         }
-        return default_for(&property);
+        return default_for(property);
     };
 
     let adopted = collect_adopted_sheets_for_doc(scope, root_doc, &media_env);
@@ -621,18 +617,18 @@ pub(super) fn compute_single_style(
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
-        return default_for(&property);
+        return default_for(property);
     };
 
     let Some((cssom_index, at_properties)) =
         ds.ensure_cssom_index_with_adopted(root_doc, &media_env, &adopted.sheets, adopted.sig)
     else {
-        return default_for(&property);
+        return default_for(property);
     };
     let cache_epoch = ComputedCacheEpoch {
         style_epoch: ds.style_epoch(),
         computed_style_epoch: ds.computed_style_epoch(),
-        layout_gen: ds.layout_engine.generation(),
+        dom_version: ds.dom.version(),
         media_sig: media_env.cache_key(),
         adopted_sig: adopted.sig,
     };
@@ -662,7 +658,7 @@ pub(super) fn compute_single_style(
 
     // Synthesize `margin`/`padding` shorthands from resolved side longhands so
     // longhand overrides (`margin: 10px; margin-top: 20px;`) reflect cleanly.
-    if matches!(property.as_str(), "margin" | "padding") {
+    if matches!(property, "margin" | "padding") {
         let sides = if property == "margin" {
             ["margin-top", "margin-right", "margin-bottom", "margin-left"]
         } else {
@@ -699,7 +695,7 @@ pub(super) fn compute_single_style(
     let should_inherit = if is_custom {
         custom_inherits
     } else {
-        INHERITED_PROPS.contains(&property.as_str())
+        INHERITED_PROPS.contains(&property)
     };
     resolve_single_prop(
         ds,
@@ -707,7 +703,7 @@ pub(super) fn compute_single_style(
         &PropQuery {
             id,
             target_pseudo,
-            property: &property,
+            property,
             is_custom,
             should_inherit,
             custom_initial: custom_initial.as_deref(),

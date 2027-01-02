@@ -2,13 +2,18 @@
 //! `traverseTo`, `back`, `forward`, `updateCurrentEntry`) for the WHATWG HTML
 //! Navigation API.
 
+use super::go::traverse;
 use super::location;
 use super::navigation_api::{
     delete_nav_state_values, fire_nav_success, notify_entry_change, store_nav_state_value,
     sync_initial_url,
 };
 use super::navigation_api_entry::{get_or_create_entry_wrapper, snapshot_current_entry};
-use super::{HistoryEntry, clone_history_state, get_or_create_history_state, next_uuid_v4};
+use super::{
+    HistoryEntry, clone_history_state, current_href, get_or_create_history_state, go_to, leave,
+    put_entry, resolve_url,
+};
+use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::builder::{
     make_resolved_promise, throw_type_error, to_rust_string, try_get_opt_string, try_get_prop,
     v8_str,
@@ -121,17 +126,9 @@ pub(super) fn nav_navigate<'s>(
         return;
     };
     let prev_entry = snapshot_current_entry(scope);
-    let cur_href = location::current_href(scope);
+    let cur_href = current_href(scope);
 
-    let resolved = if cur_href != "about:blank" {
-        url::Url::parse(&cur_href)
-            .ok()
-            .and_then(|b| b.join(&raw_url).ok())
-            .or_else(|| url::Url::parse(&raw_url).ok())
-    } else {
-        url::Url::parse(&raw_url).ok()
-    };
-    let Some(parsed_url) = resolved else {
+    let Some(parsed_url) = resolve_url(scope, &raw_url) else {
         if let Some(res) = make_rejected_nav_result(
             scope,
             &format!("Failed to execute 'navigate' on 'Navigation': Invalid URL '{raw_url}'."),
@@ -148,68 +145,18 @@ pub(super) fn nav_navigate<'s>(
 
     match location::silent_update_from_history(scope, &target_href) {
         Ok(updated_href) => {
-            let (new_entry, nav_state_id, pruned_hist, pruned_nav) = {
-                let mut st = rc.borrow_mut();
-                sync_initial_url(scope, &mut st);
-                let nsid = if state_val.is_some() {
-                    st.alloc_nav_state_id()
-                } else {
-                    0
-                };
-                let mut pruned_h = Vec::new();
-                let mut pruned_n = Vec::new();
-                let entry = if is_replace {
-                    let cur_idx = st.index;
-                    let keep_key = st
-                        .entries
-                        .get(cur_idx)
-                        .map(|e| e.nav_key.clone())
-                        .unwrap_or_else(next_uuid_v4);
-                    let entry = HistoryEntry {
-                        state_id: 0,
-                        nav_state_id: nsid,
-                        nav_id: next_uuid_v4(),
-                        nav_key: keep_key,
-                        url: updated_href,
-                        same_document: true,
-                    };
-                    if let Some(slot) = st.entries.get_mut(cur_idx) {
-                        pruned_h.push(slot.state_id);
-                        pruned_n.push(slot.nav_state_id);
-                        *slot = entry.clone();
-                    } else {
-                        st.entries.push(entry.clone());
-                        st.index = 0;
-                    }
-                    entry
-                } else {
-                    let cut = st.index + 1;
-                    if cut < st.entries.len() {
-                        for old in st.entries.drain(cut..) {
-                            pruned_h.push(old.state_id);
-                            pruned_n.push(old.nav_state_id);
-                        }
-                    }
-                    let entry = HistoryEntry {
-                        state_id: 0,
-                        nav_state_id: nsid,
-                        nav_id: next_uuid_v4(),
-                        nav_key: next_uuid_v4(),
-                        url: updated_href,
-                        same_document: true,
-                    };
-                    st.entries.push(entry.clone());
-                    st.index = st.entries.len() - 1;
-                    entry
-                };
-                (entry, nsid, pruned_h, pruned_n)
-            };
-
-            super::delete_state_values(scope, &pruned_hist);
-            delete_nav_state_values(scope, &pruned_nav);
-            if let Some(sv) = state_val {
-                store_nav_state_value(scope, nav_state_id, sv);
+            let mut entry = HistoryEntry::new(updated_href);
+            {
+                let mut history = rc.borrow_mut();
+                sync_initial_url(scope, &mut history);
+                if state_val.is_some() {
+                    entry.nav_state_id = history.alloc_nav_state_id();
+                }
             }
+            if let Some(state) = state_val {
+                store_nav_state_value(scope, entry.nav_state_id, state);
+            }
+            let new_entry = put_entry(scope, &rc, entry, is_replace);
             let Some(new_obj) = get_or_create_entry_wrapper(scope, &new_entry) else {
                 return;
             };
@@ -224,9 +171,9 @@ pub(super) fn nav_navigate<'s>(
             }
         }
         Err(_) => {
-            location::signal_navigation(
+            go_to(
                 scope,
-                &target_href,
+                &parsed_url,
                 if is_replace { "replace" } else { "assign" },
             );
             if let Some(cur) = prev_entry.or_else(|| snapshot_current_entry(scope))
@@ -286,8 +233,8 @@ pub(super) fn nav_reload<'s>(
         delete_nav_state_values(scope, &[old_nsid]);
         store_nav_state_value(scope, entry.nav_state_id, sv);
     }
-    let href = location::current_href(scope);
-    location::signal_navigation(scope, &href, "reload");
+    let href = current_href(scope);
+    leave(scope, PendingNavigation::assign(href, "reload"));
     if let Some(entry_obj) = get_or_create_entry_wrapper(scope, &entry) {
         notify_entry_change(scope, Some("reload"), prev_entry);
         fire_nav_success(scope, args.this());
@@ -302,27 +249,23 @@ fn traverse_to_index<'s>(
     nav_obj: v8::Local<'s, v8::Object>,
     target_idx: usize,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let rc = get_or_create_history_state(scope)?;
-    let prev_entry = snapshot_current_entry(scope);
-    let target_entry = {
-        let mut st = rc.borrow_mut();
-        sync_initial_url(scope, &mut st);
-        if target_idx >= st.entries.len() {
-            return make_rejected_nav_result(
-                scope,
-                "Cannot traverse to requested entry.",
-                "InvalidStateError",
-            );
-        }
-        st.index = target_idx;
-        st.entries[target_idx].clone()
+    let history = get_or_create_history_state(scope)?;
+    let (count, index) = {
+        let history = history.borrow();
+        (history.entries.len(), history.index)
     };
-    if !target_entry.url.is_empty() && target_entry.url != "about:blank" {
-        let _ = location::silent_update_from_history(scope, &target_entry.url);
+    if target_idx >= count {
+        return make_rejected_nav_result(
+            scope,
+            "Cannot traverse to requested entry.",
+            "InvalidStateError",
+        );
     }
-    let entry_obj = get_or_create_entry_wrapper(scope, &target_entry)?;
-    notify_entry_change(scope, Some("traverse"), prev_entry);
-    fire_nav_success(scope, nav_obj);
+    if target_idx != index {
+        traverse(scope, target_idx);
+        fire_nav_success(scope, nav_obj);
+    }
+    let entry_obj = snapshot_current_entry(scope)?;
     make_resolved_nav_result(scope, entry_obj)
 }
 
@@ -341,10 +284,8 @@ pub(super) fn nav_traverse_to<'s>(
     let Some(key) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let target_idx = get_or_create_history_state(scope).and_then(|rc| {
-        let st = rc.borrow();
-        st.entries.iter().position(|e| e.nav_key == key)
-    });
+    let history = get_or_create_history_state(scope);
+    let target_idx = history.and_then(|history| history.borrow().index_of(&key));
     match target_idx {
         Some(idx) => {
             if let Some(res) = traverse_to_index(scope, args.this(), idx) {

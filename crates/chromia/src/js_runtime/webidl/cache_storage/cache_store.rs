@@ -4,6 +4,7 @@
 use crate::js_runtime::webidl::builder::{
     get_prop, to_rust_string, try_get_opt_bool, try_get_opt_string, v8_str,
 };
+use crate::js_runtime::webidl::fetch_types::request_url;
 use crate::js_runtime::webidl::store::{
     InterfaceId, NativeResponseSnapshot, NativeResponseSpec, WebIdlStore,
 };
@@ -53,7 +54,6 @@ pub(super) struct PendingAddBatch {
 /// Pure-POD per-isolate `CacheStorage` backing store (insertion-ordered).
 #[derive(Default)]
 pub(crate) struct CacheStoreState {
-    pub(super) is_worker: bool,
     pub(super) caches: Vec<NamedCache>,
     pub(super) total_bytes: usize,
     pub(super) total_entries: usize,
@@ -290,26 +290,6 @@ fn strip_search_and_fragment(url: &str) -> &str {
     no_frag.split('?').next().unwrap_or(no_frag)
 }
 
-fn current_base_url(scope: &mut v8::PinScope) -> Option<Url> {
-    let global = scope.get_current_context().global(scope);
-    let loc = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
-    let href = get_prop(scope, loc, "href").and_then(|v| to_rust_string(scope, v))?;
-    Url::parse(&href).ok()
-}
-
-fn resolve_request_url(scope: &mut v8::PinScope, raw: &str) -> Result<Url, String> {
-    if let Ok(u) = Url::parse(raw) {
-        return Ok(u);
-    }
-    if let Some(base) = current_base_url(scope)
-        && let Ok(joined) = base.join(raw)
-    {
-        return Ok(joined);
-    }
-    Err(format!("Failed to parse URL from {raw}"))
-}
-
 fn headers_foreach_collect_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -386,7 +366,7 @@ pub(super) fn parse_request_info<'s>(
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .map(|h| extract_headers_list(tc, h))
             .unwrap_or_default();
-        let parsed = resolve_request_url(tc, &url_str).map_err(ParseErr::TypeErr)?;
+        let parsed = request_url(tc, &url_str).map_err(ParseErr::TypeErr)?;
         return Ok(CachedRequest {
             url: parsed.to_string(),
             method,
@@ -401,7 +381,7 @@ pub(super) fn parse_request_info<'s>(
             "Failed to convert RequestInfo".to_string(),
         ));
     };
-    let parsed = resolve_request_url(tc, &raw).map_err(ParseErr::TypeErr)?;
+    let parsed = request_url(tc, &raw).map_err(ParseErr::TypeErr)?;
     Ok(CachedRequest {
         url: parsed.to_string(),
         method: "GET".to_string(),

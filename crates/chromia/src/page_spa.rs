@@ -3,13 +3,20 @@
 //! multi-module ES script evaluation, and `document.currentScript` lifecycle
 //! wiring.
 
-use crate::event_loop::BrowserEventLoop;
+use crate::event_loop::{BrowserEventLoop, IdleReason};
+use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::module_document::ModuleDocument;
+use crate::js_runtime::state::DomState;
+use crate::js_runtime::webidl;
 use crate::page::Page;
 use crate::page_persistence::NavBudget;
+use crate::page_wait::Conditions;
 use crate::script_runner::{self, ScriptInfo};
+use crate::v8_deadline;
 pub(crate) use crate::v8_deadline::{V8ActionGuard, V8DeadlineWatcher};
+use deno_core::error::AnyError;
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Default wall-clock budget for [`Page::wait_for_spa`] when the caller did not
 /// supply an explicit navigation budget.
@@ -117,6 +124,23 @@ pub(crate) fn resolve_build_drain_timeout(
     }
 }
 
+/// Run a page whose own scripts have run until it is quiet, for at most `limit`.
+/// Its document counts as loaded then, unless the page goes elsewhere or goes on
+/// because of a `wait`.
+pub(crate) async fn come_to_rest(
+    event_loop: &mut BrowserEventLoop,
+    limit: Duration,
+    wait: Option<&SpaWaitOptions>,
+) -> Result<IdleReason, AnyError> {
+    let end = event_loop.run_until_idle(limit).await;
+    let runtime = event_loop.runtime_mut();
+    let is_over = wait.is_none() && !runtime.nav_pending() && !v8_deadline::is_over();
+    if is_over && runtime.wait_no_longer_for_load() {
+        event_loop.drain_ready().await?;
+    }
+    end
+}
+
 /// Compute the per-iteration `run_until_idle` drain timeout inside the
 /// navigation loop.
 ///
@@ -189,6 +213,45 @@ impl SpaWaitOptions {
     }
 }
 
+/// Prepare a new runtime for its first document, before any script of the page
+/// runs: set its address and take note of the globals that the page finds, for
+/// [`Page::reset_for_reuse`] to delete all others.
+pub(crate) fn begin_first_document(event_loop: &mut BrowserEventLoop, url: &str) {
+    set_location(event_loop, url);
+    event_loop.runtime_mut().mark_globals_baseline();
+}
+
+/// Prepare a runtime for another document: set its address and, if the last
+/// one was a secure context and this is none or the other way round, its
+/// interfaces. Otherwise they stay as the scripts have left them.
+pub(crate) fn begin_next_document(event_loop: &mut BrowserEventLoop, url: &str) {
+    let is_secure = crate::page::is_secure_url(url);
+    let runtime = event_loop.runtime_mut();
+    let op_state = runtime.op_state();
+    {
+        let state = op_state.borrow();
+        let dom = &state.borrow::<DomState>().dom;
+        state.borrow::<ModuleDocument>().enter(dom, Some(url));
+    }
+    let was_secure = op_state
+        .borrow_mut()
+        .try_borrow_mut::<StealthState>()
+        .map(|state| std::mem::replace(&mut state.is_secure_context, is_secure));
+    if was_secure != Some(is_secure) {
+        runtime.with_scope(|scope| webidl::apply_secure_context(scope, is_secure));
+    }
+    set_location(event_loop, url);
+}
+
+/// Set the address of the document without loading it. What the last document
+/// has asked for does not count any more.
+pub(crate) fn set_location(event_loop: &mut BrowserEventLoop, url: &str) {
+    event_loop.runtime_mut().with_scope(|scope| {
+        webidl::navigation::set_context_location_url(scope, url);
+    });
+    event_loop.reset_nav_pending();
+}
+
 /// Set or clear `document.currentScript` natively on `event_loop` via
 /// `BrowserJsRuntime::set_current_script_node` (zero JS globals on `globalThis`).
 ///
@@ -225,8 +288,7 @@ pub(crate) fn scan_meta_refresh(event_loop: &mut BrowserEventLoop) {
 
 /// Evaluate a `<script type="module">` (external or inline) using side-module
 /// loading so 1st, 2nd, and Nth module scripts all execute cleanly in the same
-/// V8 isolate. Bounded by `timeout` and wired into `#[cfg(feature = "debug")]`
-/// script-error diagnostics.
+/// V8 isolate, within `timeout`.
 pub(crate) async fn eval_module_script(
     event_loop: &mut BrowserEventLoop,
     doc_url: &str,
@@ -239,7 +301,6 @@ pub(crate) async fn eval_module_script(
     if timeout.is_zero() {
         return;
     }
-    crate::js_runtime::module_loader::set_document_url(doc_url);
     let name = script.src.as_deref().unwrap_or(doc_url);
     let specifier = if let Some(src) = &script.src {
         script_runner::resolve_module_specifier(doc_url, src, index)
@@ -251,53 +312,21 @@ pub(crate) async fn eval_module_script(
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             tracing::warn!(script = %name, error = %e, "{label} ES module eval error");
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(event_loop, name, &e);
+            event_loop.note_failure(name, &e);
         }
         Err(_) => {
             tracing::warn!(script = %name, "{label} ES module eval timed out — continuing");
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(
-                event_loop,
-                name,
-                &format!("ES module eval timed out ({}ms)", timeout.as_millis()),
-            );
+            let message = format!("ES module eval timed out ({}ms)", timeout.as_millis());
+            event_loop.note_failure(name, &message);
         }
     }
 }
 
-/// Evaluate a CSS selector predicate safely without string-interpolation issues.
-fn check_selector_ready(event_loop: &mut BrowserEventLoop, selector: &str) -> bool {
-    let Ok(sel_json) = serde_json::to_string(selector) else {
-        return false;
-    };
-    let js = format!(
-        "(function(sel){{try{{return document.querySelector(sel)!==null?'1':'0';}}catch(_){{return '0';}}}})({sel_json});"
-    );
-    event_loop
-        .execute_script(&js)
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
-}
-
-/// Evaluate a JS readiness expression or zero-argument callback safely.
-fn check_function_ready(event_loop: &mut BrowserEventLoop, expr: &str) -> bool {
-    let Ok(expr_json) = serde_json::to_string(expr) else {
-        return false;
-    };
-    let js = format!(
-        "(function(src){{try{{const v=(0,eval)('('+src+')');return Boolean(typeof v==='function'?v():v)?'1':'0';}}catch(_){{try{{return Boolean((0,eval)(src))?'1':'0';}}catch(_2){{return '0';}}}}}})({expr_json});"
-    );
-    event_loop
-        .execute_script(&js)
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
-}
-
-/// Read the pending dynamic `<script>` / module counter directly from Rust
-/// `InternalPageState.pending_scripts` (zero JS globals).
-fn js_pending_script_count(event_loop: &mut BrowserEventLoop) -> usize {
-    event_loop.runtime_mut().pending_scripts()
+/// Whether an answer holds a document that takes the place of the page that has
+/// led to it. A file to keep does not, and neither does one without content.
+pub(crate) fn brings_document(answer: &crate::net::Response) -> bool {
+    !matches!(answer.status, 204 | 205)
+        && !crate::net::is_download_response(answer.status, &answer.headers)
 }
 
 impl Page {
@@ -312,212 +341,87 @@ impl Page {
             .drain_and_dispatch_csp_violations()
     }
 
-    /// Pump the page's event loop until all conditions configured in `opts`
-    /// are satisfied or `budget` expires.
+    /// Go on with a page that has just been loaded until it meets the conditions
+    /// in `opts`, for `budget` at most.
     ///
     /// - Returns `Ok(())` immediately if `opts.is_empty()`.
-    /// - Installs a scoped `V8DeadlineWatcher` clamped to `budget` (always
-    ///   stopped & joined via `stop_and_was_fired()` BEFORE cancelling
-    ///   termination and performing a final selector/function re-check so
-    ///   late-arriving DOM mutations are never masked by a terminated isolate).
-    /// - If `wait_for_selector` or `wait_for_function` is configured and still
-    ///   unsatisfied after the final re-check, returns an explicit timeout
-    ///   error (`"navigation timed out after ...ms (SPA wait condition not met: ...)"`).
-    /// - If only `wait_for_network_idle_ms` is configured and `budget` expires
-    ///   before a quiet window occurs (e.g. a page with continuous telemetry
-    ///   beacons), finishes cleanly with `Ok(())` so already-rendered content
-    ///   is preserved.
+    /// - A missing element or function is an error that names it
+    ///   (`"navigation timed out after ...ms (SPA wait condition not met: ...)"`).
+    /// - A network that does not become quiet is none, as some pages never stop
+    ///   to send beacons, and what they show is there.
+    /// - Scripts that run when the time is over are ended. Later waits of the
+    ///   same navigation end at once then.
     pub async fn wait_for_spa(
         &mut self,
         opts: &SpaWaitOptions,
         budget: Duration,
     ) -> Result<(), deno_core::error::AnyError> {
-        self.wait_for_spa_inner(opts, budget, false).await
+        self.wait_as_told(opts, budget, false)
+            .await
+            .unwrap_or(Ok(()))
     }
 
-    /// Internal SPA wait driver. When `strict_network_idle` is `true` (used by
-    /// [`Page::wait_for`]), budget expiry with an unsatisfied
-    /// `wait_for_network_idle_ms` returns an explicit timeout error instead of
-    /// falling back to `Ok(())`.
-    pub(crate) async fn wait_for_spa_inner(
+    /// Like [`Self::wait_for_spa`], for a navigation that goes on to the next
+    /// document: `None` as soon as the page wants to go there.
+    pub(crate) async fn wait_or_leave(
         &mut self,
         opts: &SpaWaitOptions,
         budget: Duration,
-        strict_network_idle: bool,
-    ) -> Result<(), deno_core::error::AnyError> {
-        // Keep the thread-local active document URL aligned with this page so
-        // dynamic `import(...)` never resolves against a sibling `Page` on the
-        // same OS thread.
-        crate::js_runtime::module_loader::set_document_url(&self.url);
+    ) -> Option<Result<(), deno_core::error::AnyError>> {
+        self.wait_as_told(opts, budget, true).await
+    }
+
+    async fn wait_as_told(
+        &mut self,
+        opts: &SpaWaitOptions,
+        budget: Duration,
+        may_leave: bool,
+    ) -> Option<Result<(), deno_core::error::AnyError>> {
         if opts.is_empty() {
-            return Ok(());
+            return Some(Ok(()));
         }
-
-        let t0 = Instant::now();
-        let prof = crate::perf_profile::is_enabled();
-        let mut _p_spa = crate::perf_profile::PhaseGuard::start("wait_for_spa");
-        let mut spa_ticks = 0u64;
-        let mut spa_drain_us = 0u64;
-        let mut spa_sleep_us = 0u64;
-        let mut spa_check_us = 0u64;
-        let max_inflight = opts.network_idle_max_inflight.unwrap_or(0);
-        let mut watcher = (!budget.is_zero()).then(|| {
-            V8DeadlineWatcher::new(self.event_loop.runtime_mut().isolate_handle(), budget)
+        let _phase = crate::perf_profile::PhaseGuard::start("wait_for_spa");
+        let mut conditions = Conditions::after_navigation(opts);
+        let isolate = self.event_loop.runtime_mut().isolate_handle();
+        let guard = V8ActionGuard::new(isolate, budget);
+        let met = self.event_loop.run_until(budget, |runtime| {
+            if may_leave && runtime.nav_pending() {
+                return Some(None);
+            }
+            let met = runtime.with_scope(|scope| conditions.check(scope));
+            let is_over = met.is_none() && runtime.is_js_terminated();
+            if is_over { Some(None) } else { met.map(Some) }
         });
-        let mut idle_since: Option<Instant> = None;
-
-        let outcome = loop {
-            crate::js_runtime::module_loader::set_document_url(&self.url);
-            let active_resources =
-                crate::js_runtime::extensions::fetch_ext::active_resource_count();
-            let active_short_fetches =
-                crate::js_runtime::extensions::fetch_ext::active_short_lived_fetch_count(
-                    crate::js_runtime::extensions::fetch_ext::LONG_POLL_EXEMPT_AGE,
-                );
-            let active_js = js_pending_script_count(&mut self.event_loop);
-            if active_resources == 0 && active_js == 0 && active_short_fetches <= max_inflight {
-                idle_since.get_or_insert_with(Instant::now);
-            } else {
-                idle_since = None;
-            }
-
-            let chk_t0 = prof.then(Instant::now);
-            let selector_ok = match opts.wait_for_selector.as_deref() {
-                Some(sel) => check_selector_ready(&mut self.event_loop, sel),
-                None => true,
-            };
-            let fn_ok = match opts.wait_for_function.as_deref() {
-                Some(expr) => check_function_ready(&mut self.event_loop, expr),
-                None => true,
-            };
-            if let Some(t) = chk_t0 {
-                spa_check_us += t.elapsed().as_micros() as u64;
-            }
-            let net_ok = match opts.wait_for_network_idle_ms {
-                Some(idle_ms) => idle_since
-                    .is_some_and(|since| since.elapsed() >= Duration::from_millis(idle_ms)),
-                None => true,
-            };
-
-            if selector_ok && fn_ok && net_ok {
-                break Ok(());
-            }
-
-            let rem = budget.saturating_sub(t0.elapsed());
-            let watcher_fired = watcher.as_ref().is_some_and(V8DeadlineWatcher::was_fired);
-            if watcher_fired {
-                self.event_loop.runtime_mut().set_js_terminated(true);
-            }
-            if rem.is_zero() || watcher_fired || self.event_loop.runtime_mut().is_js_terminated() {
-                // Stop & join the deadline watcher and cancel execution
-                // termination BEFORE performing one final synchronous DOM/JS
-                // predicate re-check so a boundary termination never masks an
-                // already-rendered selector or predicate.
-                if watcher
-                    .take()
-                    .is_some_and(V8DeadlineWatcher::stop_and_was_fired)
-                {
-                    self.event_loop.runtime_mut().set_js_terminated(true);
-                }
-                self.event_loop.runtime_mut().cancel_terminate_execution();
-
-                let final_selector_ok = match opts.wait_for_selector.as_deref() {
-                    Some(sel) => check_selector_ready(&mut self.event_loop, sel),
-                    None => true,
-                };
-                let final_fn_ok = match opts.wait_for_function.as_deref() {
-                    Some(expr) => check_function_ready(&mut self.event_loop, expr),
-                    None => true,
-                };
-                let final_net_ok = match opts.wait_for_network_idle_ms {
-                    Some(idle_ms) => idle_since
-                        .is_some_and(|since| since.elapsed() >= Duration::from_millis(idle_ms)),
-                    None => true,
-                };
-                let failed_explicit =
-                    opts.has_explicit_predicate() && (!final_selector_ok || !final_fn_ok);
-                let failed_strict_net = strict_network_idle && !final_net_ok;
-                if failed_explicit || failed_strict_net {
-                    let mut missing = Vec::new();
-                    if !final_selector_ok && let Some(sel) = &opts.wait_for_selector {
-                        missing.push(format!("selector '{sel}'"));
-                    }
-                    if !final_fn_ok {
-                        missing.push("wait_for_function".to_string());
-                    }
-                    if failed_strict_net && let Some(ms) = opts.wait_for_network_idle_ms {
-                        missing.push(format!("network_idle({ms}ms)"));
-                    }
-                    break Err(deno_core::error::AnyError::msg(format!(
-                        "navigation timed out after {}ms (SPA wait condition not met: {})",
-                        budget.as_millis(),
-                        missing.join(", ")
-                    )));
-                }
-                break Ok(());
-            }
-
-            let tick_t0 = Instant::now();
-            spa_ticks += 1;
-            let step = Duration::from_millis(50).min(rem);
-            if let Err(e) = self.event_loop.run_until_idle(step).await {
-                tracing::debug!(error = %e, "SPA wait event loop error");
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(&mut self.event_loop, "spa_wait", &e);
-            }
-            let tick_elapsed = tick_t0.elapsed();
-            if prof {
-                spa_drain_us += tick_elapsed.as_micros() as u64;
-            }
-
-            // Always yield back to Tokio's `LocalSet` scheduler on every tick so
-            // sibling `select!` cancellation arms (`shutdown`, `reply.closed()`,
-            // timeout) are never starved even under CPU contention, and pace
-            // idle ticks to avoid busy-spinning when no JS timers are active.
-            let rem_after = budget.saturating_sub(t0.elapsed());
-            if tick_elapsed < Duration::from_millis(20) && !rem_after.is_zero() {
-                let pause = Duration::from_millis(20)
-                    .saturating_sub(tick_elapsed)
-                    .min(rem_after);
-                let sl_t0 = prof.then(Instant::now);
-                tokio::time::sleep(pause).await;
-                if let Some(t) = sl_t0 {
-                    spa_sleep_us += t.elapsed().as_micros() as u64;
-                }
-            } else {
-                tokio::task::yield_now().await;
-            }
-        };
-
-        // Always stop & join any remaining V8 deadline watcher BEFORE checking
-        // `fired` and cancelling termination so the isolate is left clean.
-        if watcher
-            .take()
-            .is_some_and(V8DeadlineWatcher::stop_and_was_fired)
-        {
-            self.event_loop.runtime_mut().set_js_terminated(true);
+        let mut met = met.await.flatten();
+        let runtime = self.event_loop.runtime_mut();
+        if guard.finish() {
+            runtime.set_js_terminated(true);
+            // V8 may have refused to run what the last check needs.
+            met = met.or_else(|| runtime.with_scope(|scope| conditions.check(scope)));
         }
-        self.event_loop.runtime_mut().cancel_terminate_execution();
-        _p_spa.set_detail_with(|| {
-            format!(
-                "ticks={spa_ticks} drain={:.1}ms sleep={:.1}ms check={:.1}ms",
-                spa_drain_us as f64 / 1000.0,
-                spa_sleep_us as f64 / 1000.0,
-                spa_check_us as f64 / 1000.0
-            )
-        });
-        drop(_p_spa);
-        self.event_loop
-            .runtime_mut()
-            .flush_cpu_profile("spa_wait_done", false);
+        if may_leave && runtime.nav_pending() {
+            return None;
+        }
+        runtime.flush_cpu_profile("spa_wait_done", false);
         crate::perf_profile::dump("spa_wait_done");
-        outcome
+
+        let missing = match met {
+            Some(Ok(())) => return Some(Ok(())),
+            Some(Err(error)) => error.to_string(),
+            None if !opts.has_explicit_predicate() => return Some(Ok(())),
+            None => conditions.names(false).join(", "),
+        };
+        Some(Err(deno_core::error::AnyError::msg(format!(
+            "navigation timed out after {}ms (SPA wait condition not met: {missing})",
+            budget.as_millis(),
+        ))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn build_watcher_deadline_unclamps_large_explicit_budget() {

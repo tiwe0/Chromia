@@ -57,9 +57,7 @@ fn with_computed_layout<T>(
     if let Some(vp) = profile_vp {
         ds.layout_engine.set_viewport(vp);
     }
-    if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-        ds.update_cached_rules();
-    }
+    ds.ensure_cached_rules();
     if ds.layout_engine.needs_layout(ds.cached_rules.len()) {
         let rules: Vec<LayoutRule<'_>> = ds
             .cached_rules

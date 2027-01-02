@@ -23,6 +23,14 @@ pub(crate) enum LocatorRealm {
 }
 
 impl LocatorRealm {
+    /// `None` is the page itself.
+    pub(crate) fn frame(&self) -> Option<&ResolvedFrame> {
+        match self {
+            Self::Main => None,
+            Self::Frame(frame) => Some(frame),
+        }
+    }
+
     pub(crate) fn viewport_offset(&self) -> (f64, f64) {
         match self {
             Self::Main => (0.0, 0.0),
@@ -39,7 +47,6 @@ impl Page {
     ) -> Result<LocatorRealm, LocatorError> {
         match frame {
             None => {
-                crate::js_runtime::module_loader::set_document_url(&self.url);
                 self.event_loop.runtime_mut().drain_cross_tab_events();
                 Ok(LocatorRealm::Main)
             }
@@ -54,10 +61,7 @@ impl Page {
         f: impl FnOnce(&mut v8::PinScope<'_, '_>) -> R,
     ) -> Result<R, LocatorError> {
         match realm {
-            LocatorRealm::Main => {
-                crate::js_runtime::module_loader::set_document_url(&self.url);
-                Ok(self.event_loop.runtime_mut().with_scope(f))
-            }
+            LocatorRealm::Main => Ok(self.event_loop.runtime_mut().with_scope(f)),
             LocatorRealm::Frame(resolved) => Ok(self.with_frame_scope(resolved, f)?),
         }
     }
@@ -82,14 +86,6 @@ impl Page {
         match realm {
             LocatorRealm::Main => self.event_loop.runtime_mut().isolate_handle(),
             LocatorRealm::Frame(resolved) => self.frame_isolate_handle(resolved),
-        }
-    }
-
-    /// Cancel any active V8 termination flag on `realm`'s isolate.
-    pub(crate) fn cancel_locator_terminate(&mut self, realm: &LocatorRealm) {
-        match realm {
-            LocatorRealm::Main => self.event_loop.runtime_mut().cancel_terminate_execution(),
-            LocatorRealm::Frame(resolved) => self.cancel_frame_terminate(resolved),
         }
     }
 

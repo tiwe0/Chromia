@@ -1,0 +1,152 @@
+{
+  "none": {
+    "policy": "",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "self": {
+    "policy": "script-src 'self'",
+    "ran": "",
+    "refused": 5
+  },
+  "unsafe_inline": {
+    "policy": "script-src 'self' 'unsafe-inline'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "default_self": {
+    "policy": "default-src 'self'",
+    "ran": "",
+    "refused": 5
+  },
+  "default_inline": {
+    "policy": "default-src 'self' 'unsafe-inline'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "default_inline_script_self": {
+    "policy": "default-src 'self' 'unsafe-inline'; script-src 'self'",
+    "ran": "",
+    "refused": 5
+  },
+  "elem_inline": {
+    "policy": "script-src 'self'; script-src-elem 'self' 'unsafe-inline'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "elem_self": {
+    "policy": "script-src 'self' 'unsafe-inline'; script-src-elem 'self'",
+    "ran": "",
+    "refused": 5
+  },
+  "attr_inline": {
+    "policy": "script-src 'self'; script-src-attr 'unsafe-inline'",
+    "ran": "",
+    "refused": 5
+  },
+  "nonce": {
+    "policy": "script-src 'self' 'nonce-abc'",
+    "ran": "nonce",
+    "refused": 4
+  },
+  "nonce_inline": {
+    "policy": "script-src 'self' 'nonce-abc' 'unsafe-inline'",
+    "ran": "nonce",
+    "refused": 4
+  },
+  "strict": {
+    "policy": "script-src 'nonce-abc' 'strict-dynamic'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "strict_inline": {
+    "policy": "script-src 'nonce-abc' 'strict-dynamic' 'unsafe-inline' https: http:",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "sha256": {
+    "policy": "script-src 'self' 'sha256-YVU4b3mvD29JNGgJ+90uOLg8uQ9Yej7/jQtMeXEaIUg='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "sha384": {
+    "policy": "script-src 'self' 'sha384-2KjUL5r5D0uw38P/qC7U6ggIigiR2rCrkYCg8831nL1uP2i23V9miQTuRq+56FzG'",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "sha512": {
+    "policy": "script-src 'self' 'sha512-js3AaB0KtJxwXypFIMj96ZkokaJMhTRWQZ8QSGFUdj6BxfiyXpL7cZ5xWM5PK0IQYj3BkrtEKc/N52uta194NA=='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "sha256_url": {
+    "policy": "script-src 'self' 'sha256-YVU4b3mvD29JNGgJ-90uOLg8uQ9Yej7_jQtMeXEaIUg='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "sha512_url": {
+    "policy": "script-src 'self' 'sha512-js3AaB0KtJxwXypFIMj96ZkokaJMhTRWQZ8QSGFUdj6BxfiyXpL7cZ5xWM5PK0IQYj3BkrtEKc_N52uta194NA=='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "sha256_caps": {
+    "policy": "script-src 'self' 'SHA256-YVU4b3mvD29JNGgJ+90uOLg8uQ9Yej7/jQtMeXEaIUg='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "wrong_hash_inline": {
+    "policy": "script-src 'self' 'unsafe-inline' 'sha256-AAAA'",
+    "ran": "",
+    "refused": 5
+  },
+  "hash_inline": {
+    "policy": "script-src 'self' 'unsafe-inline' 'sha256-YVU4b3mvD29JNGgJ+90uOLg8uQ9Yej7/jQtMeXEaIUg='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "unsafe_hashes": {
+    "policy": "script-src 'self' 'unsafe-hashes' 'sha256-YVU4b3mvD29JNGgJ+90uOLg8uQ9Yej7/jQtMeXEaIUg='",
+    "ran": "hashed",
+    "refused": 4
+  },
+  "unsafe_eval": {
+    "policy": "script-src 'self' 'unsafe-eval'",
+    "ran": "",
+    "refused": 5
+  },
+  "star": {
+    "policy": "script-src *",
+    "ran": "",
+    "refused": 5
+  },
+  "data": {
+    "policy": "script-src 'self' data: blob:",
+    "ran": "",
+    "refused": 5
+  },
+  "style_only": {
+    "policy": "style-src 'self'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "two": {
+    "policy": "script-src 'self' 'unsafe-inline', script-src 'self'",
+    "ran": "",
+    "refused": 5
+  },
+  "two_ok": {
+    "policy": "script-src 'self' 'unsafe-inline', default-src 'self' 'unsafe-inline'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "caps": {
+    "policy": "SCRIPT-SRC 'SELF' 'UNSAFE-INLINE'",
+    "ran": "plain nonce wrong empty hashed",
+    "refused": 0
+  },
+  "nonce_caps": {
+    "policy": "script-src 'self' 'NONCE-abc'",
+    "ran": "nonce",
+    "refused": 4
+  }
+}

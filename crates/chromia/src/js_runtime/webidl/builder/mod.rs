@@ -18,34 +18,60 @@
 
 mod helpers;
 pub mod reflect;
+mod spec;
 
 pub use helpers::*;
 pub(crate) use helpers::{
-    try_get_opt_bool, try_get_opt_f64, try_get_opt_i32, try_get_opt_string, try_get_opt_u32,
-    try_get_prop,
+    collect_iterable, define_interface_on_global, named_constructor, try_get_opt_bool,
+    try_get_opt_f64, try_get_opt_i32, try_get_opt_string, try_get_opt_u32, try_get_prop, was_ended,
 };
-pub use reflect::{
-    ReflectAttr, ReflectKind, parse_html_f64, parse_html_i32, parse_html_u32, resolve_reflected_url,
-};
+pub use reflect::{ReflectAttr, ReflectKind, parse_html_f64, parse_html_i32, parse_html_u32};
 
-use super::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
+pub(crate) use spec::InterfaceSpec;
+
+use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
+use spec::{Callback, Member, On, Template};
 
 /// Constructor callback for non-constructable interfaces (e.g. `AbortSignal`).
-fn illegal_constructor_cb<'s>(
+/// Its data is the name of the interface.
+pub(super) fn illegal_constructor_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    throw_type_error(scope, "Illegal constructor");
+    if args.is_construct_call() {
+        let name = args.data().to_rust_string_lossy(scope);
+        let message = format!("Failed to construct '{name}': Illegal constructor");
+        throw_type_error(scope, &message);
+    } else {
+        throw_type_error(scope, "Illegal constructor");
+    }
+}
+
+/// Constructor callback for the interfaces of HTML elements. They can only be
+/// called by a custom element that extends them.
+fn html_constructor_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue,
+) {
+    let name = args.data().to_rust_string_lossy(scope);
+    if require_construct_call(scope, &args, &name) {
+        illegal_constructor_cb(scope, args, rv);
+    }
 }
 
 /// Declarative builder for registering a native V8 WebIDL interface.
+///
+/// It records the interface and leaves the V8 template to the first use. Only
+/// calls that cannot be recorded, such as those that take V8 handles, need the
+/// template at once.
 pub struct InterfaceBuilder<'s, 'p, 'i> {
     scope: &'p mut v8::PinScope<'s, 'i>,
-    id: InterfaceId,
-    tmpl: v8::Local<'s, v8::FunctionTemplate>,
-    sig: v8::Local<'s, v8::Signature>,
+    spec: InterfaceSpec,
+    /// The template, once a call needed it.
+    built: Option<Template<'s>>,
 }
 
 impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
@@ -57,48 +83,50 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
         ctor_length: i32,
     ) -> Self {
         WebIdlStore::ensure(scope);
-        let tmpl = v8::FunctionTemplate::builder(ctor)
-            .length(ctor_length)
-            .build(scope);
-        if let Some(name) = v8::String::new(scope, id.name()) {
-            tmpl.set_class_name(name);
-            let tag_sym = v8::Symbol::get_to_string_tag(scope);
-            tmpl.prototype_template(scope).set_with_attr(
-                tag_sym.into(),
-                name.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-            );
-        }
-        tmpl.read_only_prototype();
-        tmpl.instance_template(scope)
-            .set_internal_field_count(INTERNAL_FIELD_COUNT);
-        let sig = v8::Signature::new(scope, tmpl);
         Self {
             scope,
-            id,
-            tmpl,
-            sig,
+            spec: InterfaceSpec {
+                id,
+                constructor: Callback::new(ctor),
+                constructor_length: ctor_length,
+                parent: None,
+                members: Vec::new(),
+            },
+            built: None,
         }
     }
 
     /// Start building a non-constructable interface (`new Ctor()` throws
     /// `TypeError: Illegal constructor`), such as `AbortSignal`.
     pub fn illegal_constructor(scope: &'p mut v8::PinScope<'s, 'i>, id: InterfaceId) -> Self {
-        Self::new(scope, id, illegal_constructor_cb, 0)
+        if id.has_html_constructor() {
+            Self::new(scope, id, html_constructor_cb, 0)
+        } else {
+            Self::new(scope, id, illegal_constructor_cb, 0)
+        }
     }
 
-    /// Inherit from a previously registered parent WebIDL interface (materializing
-    /// any deferred lazy parent subsystem on demand).
-    pub fn inherit(self, parent: InterfaceId) -> Self {
-        let parent_tmpl = match WebIdlStore::get_template(self.scope, parent) {
-            Some(t) => Some(t),
-            None => {
-                crate::js_runtime::webidl::lazy::ensure_interface_template(self.scope, parent);
-                WebIdlStore::get_template(self.scope, parent)
-            }
-        };
-        if let Some(parent_tmpl) = parent_tmpl {
-            self.tmpl.inherit(parent_tmpl);
+    fn add(mut self, member: Member) -> Self {
+        match self.built {
+            Some(template) => template.add(self.scope, &member),
+            None => self.spec.members.push(member),
+        }
+        self
+    }
+
+    /// The template with everything recorded so far.
+    fn template(&mut self) -> Template<'s> {
+        *self
+            .built
+            .get_or_insert_with(|| self.spec.build(self.scope))
+    }
+
+    /// Inherit from a previously registered parent WebIDL interface.
+    pub fn inherit(mut self, parent: InterfaceId) -> Self {
+        if let Some(template) = self.built {
+            template.inherit(self.scope, parent);
+        } else if WebIdlStore::is_registered(self.scope, parent) {
+            self.spec.parent = Some(parent);
         }
         self
     }
@@ -107,24 +135,34 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// `this`).
     pub fn method(
         self,
-        name: &str,
+        name: &'static str,
         cb: impl v8::MapFnTo<v8::FunctionCallback>,
         length: i32,
     ) -> Self {
-        let method = v8::FunctionTemplate::builder(cb)
-            .length(length)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(key) = v8::String::new(self.scope, name) {
-            method.set_class_name(key);
-            self.tmpl.prototype_template(self.scope).set_with_attr(
-                key.into(),
-                method.into(),
-                v8::PropertyAttribute::NONE,
-            );
-        }
-        self
+        self.add(Member::Method {
+            on: On::Prototype,
+            name,
+            callback: Callback::new(cb),
+            length,
+            checked: true,
+            is_iterator: false,
+        })
+    }
+
+    /// Like [`Self::method`], for the one that `[Symbol.iterator]` is as well.
+    pub fn iterator_method(
+        self,
+        name: &'static str,
+        cb: impl v8::MapFnTo<v8::FunctionCallback>,
+    ) -> Self {
+        self.add(Member::Method {
+            on: On::Prototype,
+            name,
+            callback: Callback::new(cb),
+            length: 0,
+            checked: true,
+            is_iterator: true,
+        })
     }
 
     /// Add a prototype method WITHOUT a `v8::Signature` check (for interfaces
@@ -132,138 +170,97 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// and perform explicit brand validation inside Rust).
     pub fn method_unchecked(
         self,
-        name: &str,
+        name: &'static str,
         cb: impl v8::MapFnTo<v8::FunctionCallback>,
         length: i32,
     ) -> Self {
-        let method = v8::FunctionTemplate::builder(cb)
-            .length(length)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(key) = v8::String::new(self.scope, name) {
-            method.set_class_name(key);
-            self.tmpl.prototype_template(self.scope).set_with_attr(
-                key.into(),
-                method.into(),
-                v8::PropertyAttribute::NONE,
-            );
-        }
-        self
+        self.add(Member::Method {
+            on: On::Prototype,
+            name,
+            callback: Callback::new(cb),
+            length,
+            checked: false,
+            is_iterator: false,
+        })
     }
 
     /// Add a signature-checked read-only prototype getter (`get <name>`).
-    pub fn getter(self, name: &str, get_cb: impl v8::MapFnTo<v8::FunctionCallback>) -> Self {
-        let getter = v8::FunctionTemplate::builder(get_cb)
-            .length(0)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
-            getter.set_class_name(gname);
-        }
-        if let Some(key) = v8::String::new(self.scope, name) {
-            self.tmpl
-                .prototype_template(self.scope)
-                .set_accessor_property(key.into(), Some(getter), None, v8::PropertyAttribute::NONE);
-        }
-        self
+    pub fn getter(
+        self,
+        name: &'static str,
+        get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
+    ) -> Self {
+        self.add(Member::Accessor {
+            on: On::Prototype,
+            name,
+            get: Callback::new(get_cb),
+            set: None,
+            checked: true,
+        })
     }
 
     /// Add a signature-checked read-write prototype accessor (`get <name>` and
     /// `set <name>`).
     pub fn getter_setter(
         self,
-        name: &str,
+        name: &'static str,
         get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
         set_cb: impl v8::MapFnTo<v8::FunctionCallback>,
     ) -> Self {
-        let getter = v8::FunctionTemplate::builder(get_cb)
-            .length(0)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
-            getter.set_class_name(gname);
-        }
-        let setter = v8::FunctionTemplate::builder(set_cb)
-            .length(1)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(sname) = v8::String::new(self.scope, &format!("set {name}")) {
-            setter.set_class_name(sname);
-        }
-        if let Some(key) = v8::String::new(self.scope, name) {
-            self.tmpl
-                .prototype_template(self.scope)
-                .set_accessor_property(
-                    key.into(),
-                    Some(getter),
-                    Some(setter),
-                    v8::PropertyAttribute::NONE,
-                );
-        }
-        self
+        self.add(Member::Accessor {
+            on: On::Prototype,
+            name,
+            get: Callback::new(get_cb),
+            set: Some(Callback::new(set_cb)),
+            checked: true,
+        })
     }
 
     /// Add a static method directly on the constructor.
     pub fn static_method(
         self,
-        name: &str,
+        name: &'static str,
         cb: impl v8::MapFnTo<v8::FunctionCallback>,
         length: i32,
     ) -> Self {
-        let method = v8::FunctionTemplate::builder(cb)
-            .length(length)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(key) = v8::String::new(self.scope, name) {
-            method.set_class_name(key);
-            self.tmpl
-                .set_with_attr(key.into(), method.into(), v8::PropertyAttribute::NONE);
-        }
-        self
+        self.add(Member::Method {
+            on: On::Constructor,
+            name,
+            callback: Callback::new(cb),
+            length,
+            checked: false,
+            is_iterator: false,
+        })
     }
 
     /// Add a static read-only getter directly on the constructor (`get <name>`),
     /// e.g. `PerformanceObserver.supportedEntryTypes`.
-    pub fn static_getter(self, name: &str, get_cb: impl v8::MapFnTo<v8::FunctionCallback>) -> Self {
-        let getter = v8::FunctionTemplate::builder(get_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
-            getter.set_class_name(gname);
-        }
-        if let Some(key) = v8::String::new(self.scope, name) {
-            self.tmpl.set_accessor_property(
-                key.into(),
-                Some(getter),
-                None,
-                v8::PropertyAttribute::NONE,
-            );
-        }
-        self
+    pub fn static_getter(
+        self,
+        name: &'static str,
+        get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
+    ) -> Self {
+        self.add(Member::Accessor {
+            on: On::Constructor,
+            name,
+            get: Callback::new(get_cb),
+            set: None,
+            checked: false,
+        })
     }
 
     /// Add a signature-checked symbol-keyed prototype method (e.g.
     /// `[Symbol.toPrimitive]`) with `{ writable: true, enumerable: false, configurable: true }`.
     pub fn symbol_method(
-        self,
+        mut self,
         sym: v8::Local<'s, v8::Symbol>,
         fn_name: &str,
         cb: impl v8::MapFnTo<v8::FunctionCallback>,
         length: i32,
     ) -> Self {
-        let method = v8::FunctionTemplate::builder(cb)
-            .length(length)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(n) = v8::String::new(self.scope, fn_name) {
-            method.set_class_name(n);
-        }
-        self.tmpl.prototype_template(self.scope).set_with_attr(
+        let template = self.template();
+        let method = template.checked_function(self.scope, fn_name, Callback::new(cb), length);
+        template.tmpl.prototype_template(self.scope).set_with_attr(
             sym.into(),
             method.into(),
             v8::PropertyAttribute::DONT_ENUM,
@@ -273,9 +270,12 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
 
     /// Attach a V8 named-property interceptor on this interface's
     /// `instance_template` (e.g. `Storage`, `HTMLCollection`, `CSSStyleDeclaration`).
-    pub fn named_property_handler(self, cfg: v8::NamedPropertyHandlerConfiguration<'s>) -> Self {
-        self.tmpl
-            .instance_template(self.scope)
+    pub fn named_property_handler(
+        mut self,
+        cfg: v8::NamedPropertyHandlerConfiguration<'s>,
+    ) -> Self {
+        let tmpl = self.template().tmpl;
+        tmpl.instance_template(self.scope)
             .set_named_property_handler(cfg);
         self
     }
@@ -283,11 +283,11 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// Attach a V8 indexed-property interceptor on this interface's
     /// `instance_template` (e.g. `Storage`, `DOMTokenList`, `NodeList`, `HTMLCollection`).
     pub fn indexed_property_handler(
-        self,
+        mut self,
         cfg: v8::IndexedPropertyHandlerConfiguration<'s>,
     ) -> Self {
-        self.tmpl
-            .instance_template(self.scope)
+        let tmpl = self.template().tmpl;
+        tmpl.instance_template(self.scope)
             .set_indexed_property_handler(cfg);
         self
     }
@@ -297,23 +297,17 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// `Location` where Chrome defines accessors on the instance rather than
     /// `Location.prototype`).
     pub fn instance_getter(
-        self,
+        mut self,
         name: &str,
         get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
         attr: v8::PropertyAttribute,
     ) -> Self {
-        let getter = v8::FunctionTemplate::builder(get_cb)
-            .length(0)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
-            getter.set_class_name(gname);
-        }
+        let template = self.template();
+        let getter = Callback::new(get_cb);
+        let getter = template.checked_function(self.scope, &format!("get {name}"), getter, 0);
         if let Some(key) = v8::String::new(self.scope, name) {
-            self.tmpl
-                .instance_template(self.scope)
-                .set_accessor_property(key.into(), Some(getter), None, attr);
+            let instance = template.tmpl.instance_template(self.scope);
+            instance.set_accessor_property(key.into(), Some(getter), None, attr);
         }
         self
     }
@@ -321,32 +315,19 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// Add a signature-checked read-write accessor directly on the
     /// `instance_template` (e.g. `Location`'s `[LegacyUnforgeable]` `href`).
     pub fn instance_getter_setter(
-        self,
+        mut self,
         name: &str,
         get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
         set_cb: impl v8::MapFnTo<v8::FunctionCallback>,
         attr: v8::PropertyAttribute,
     ) -> Self {
-        let getter = v8::FunctionTemplate::builder(get_cb)
-            .length(0)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
-            getter.set_class_name(gname);
-        }
-        let setter = v8::FunctionTemplate::builder(set_cb)
-            .length(1)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(sname) = v8::String::new(self.scope, &format!("set {name}")) {
-            setter.set_class_name(sname);
-        }
+        let template = self.template();
+        let (getter, setter) = (Callback::new(get_cb), Callback::new(set_cb));
+        let getter = template.checked_function(self.scope, &format!("get {name}"), getter, 0);
+        let setter = template.checked_function(self.scope, &format!("set {name}"), setter, 1);
         if let Some(key) = v8::String::new(self.scope, name) {
-            self.tmpl
-                .instance_template(self.scope)
-                .set_accessor_property(key.into(), Some(getter), Some(setter), attr);
+            let instance = template.tmpl.instance_template(self.scope);
+            instance.set_accessor_property(key.into(), Some(getter), Some(setter), attr);
         }
         self
     }
@@ -354,22 +335,17 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// Add a signature-checked method directly on the `instance_template`
     /// (e.g. `Location`'s `[LegacyUnforgeable]` `assign`/`replace`/`reload`/`toString`).
     pub fn instance_method(
-        self,
+        mut self,
         name: &str,
         cb: impl v8::MapFnTo<v8::FunctionCallback>,
         length: i32,
         attr: v8::PropertyAttribute,
     ) -> Self {
-        let method = v8::FunctionTemplate::builder(cb)
-            .length(length)
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
+        let template = self.template();
+        let method = template.checked_function(self.scope, name, Callback::new(cb), length);
         if let Some(key) = v8::String::new(self.scope, name) {
-            method.set_class_name(key);
-            self.tmpl
-                .instance_template(self.scope)
-                .set_with_attr(key.into(), method.into(), attr);
+            let instance = template.tmpl.instance_template(self.scope);
+            instance.set_with_attr(key.into(), method.into(), attr);
         }
         self
     }
@@ -377,40 +353,38 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// Define a symbol-keyed constant property directly on the
     /// `instance_template` (e.g. `location[Symbol.toPrimitive] = undefined`).
     pub fn instance_symbol_const(
-        self,
+        mut self,
         sym: v8::Local<'s, v8::Symbol>,
         value: v8::Local<'s, v8::Value>,
         attr: v8::PropertyAttribute,
     ) -> Self {
-        self.tmpl
-            .instance_template(self.scope)
+        let tmpl = self.template().tmpl;
+        tmpl.instance_template(self.scope)
             .set_with_attr(sym.into(), value.into(), attr);
         self
     }
 
     /// Add a read-only, non-configurable, enumerable numeric WebIDL constant
     /// on BOTH the constructor and the prototype.
-    pub fn constant_u32(self, name: &str, value: u32) -> Self {
-        if let Some(key) = v8::String::new(self.scope, name) {
-            let v = v8::Integer::new_from_unsigned(self.scope, value);
-            self.tmpl.set_with_attr(
-                key.into(),
-                v.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-            );
-            self.tmpl.prototype_template(self.scope).set_with_attr(
-                key.into(),
-                v.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-            );
-        }
-        self
+    pub fn constant_u32(self, name: &'static str, value: u32) -> Self {
+        let value = f64::from(value);
+        self.add(Member::Constant { name, value })
     }
 
-    /// Register the `FunctionTemplate` in [`WebIdlStore`] and install its
-    /// constructor non-enumerably on `globalThis` in the current context.
-    pub fn finish(self) -> Option<v8::Local<'s, v8::Function>> {
-        WebIdlStore::register_template(self.scope, self.id, self.tmpl);
-        install_template_on_global(self.scope, self.id)
+    /// [`Self::constant_u32`] for a negative constant.
+    pub fn constant_i32(self, name: &'static str, value: i32) -> Self {
+        let value = f64::from(value);
+        self.add(Member::Constant { name, value })
+    }
+
+    /// Register the interface in [`WebIdlStore`] and expose it non-enumerably
+    /// on `globalThis` in the current context.
+    pub fn finish(self) {
+        let id = self.spec.id;
+        match self.built {
+            Some(template) => WebIdlStore::register_template(self.scope, id, template.tmpl),
+            None => WebIdlStore::register_spec(self.scope, id, self.spec.share()),
+        }
+        install_template_on_global(self.scope, id);
     }
 }

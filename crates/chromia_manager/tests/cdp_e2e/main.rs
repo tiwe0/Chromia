@@ -7,3 +7,4 @@ mod helpers;
 mod instance_auth_tests;
 mod regression_tests;
 mod runtime_dom_input_tests;
+mod written_document_tests;

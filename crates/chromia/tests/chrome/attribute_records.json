@@ -1,0 +1,17 @@
+{
+  "classList.add": [["class:null->a b c", "class:a->a b c", "class:a->a b c"], ["class:null->a", "class:a->a", "class:a->a b c"], null],
+  "classList.remove": [["class:null->y", "class:a b->y", "class:b->y", "class:b->y", "class:b q->y", "class:c q->y", "class:x->y"], ["class:null->a b", "class:a b->b", "class:b->b", "class:b->b q", "class:b q->c q", "class:c q->x", "class:x->y"], null],
+  "className": [["class:null->a", "class:a->a"], ["class:null->a", "class:a->a"], null],
+  "style": [["style:null->left: 1px;", "style:color: red;->left: 1px;", "style:color: red; top: 1px;->left: 1px;", "style:color: red;->left: 1px;", "style:left: 0px;->left: 1px;"], ["style:null->color: red;", "style:color: red;->color: red;", "style:color: red;->color: red; top: 1px;", "style:color: red; top: 1px;->color: red;", "style:color: red;->left: 0px;", "style:left: 0px;->left: 1px;"], null],
+  "dataset": [["data-x:null->null", "data-x:1->null"], ["data-x:null->1", "data-x:1->null"], null],
+  "reflected": [["id:null->i", "hidden:null->null", "hidden:->null", "title:null->t", "aria-label:null->l", "tabindex:null->1", "dir:null->rtl", "lang:null->en", "slot:null->s", "contenteditable:null->true", "draggable:null->true", "part:null->p q", "part:p->p q"], ["id:null->i", "hidden:null->", "hidden:->null", "title:null->t", "aria-label:null->l", "tabindex:null->1", "dir:null->rtl", "lang:null->en", "slot:null->s", "contenteditable:null->true", "draggable:null->true", "part:null->p", "part:p->p q"], null],
+  "toggleAttribute": [["hidden:null->null", "hidden:->null"], ["hidden:null->", "hidden:->null"], null],
+  "attr value": [["id:null->null", "id:a->null", "id:b->null", "id:c->null", "id:d->null"], ["id:null->a", "id:a->b", "id:b->c", "id:c->d", "id:d->null"], null],
+  "named map": [["id:null->z", "id:z->z", "id:null->z"], ["id:null->z", "id:z->null", "id:null->z"], null],
+  "input": [["value:null->x", "type:null->checkbox", "value:y->x", "disabled:null->", "name:null->n", "placeholder:null->p", "maxlength:null->3", "required:null->", "width:null->3"], [], null],
+  "link": [["href:null->http://127.0.0.1/a?q#x", "href:/a->http://127.0.0.1/a?q#x", "href:http://127.0.0.1/a#x->http://127.0.0.1/a?q#x", "rel:null->noopener", "target:null->_blank", "download:null->f"], [], null],
+  "image": [["alt:null->x", "width:null->1", "loading:null->lazy", "srcset:null->", "sizes:null->1px"], [], null],
+  "details": [["open:null->null", "open:->null"], [], null],
+  "dialog": [["open:null->null", "open:->null", "open:null->null", "open:->null"], [], null],
+  "option": [["label:null->l", "value:null->v", "selected:null->", "disabled:null->"], [], null]
+}

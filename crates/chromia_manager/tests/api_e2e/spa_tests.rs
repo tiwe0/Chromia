@@ -180,7 +180,8 @@ async fn test_spa_wait_rest_ws_validation_and_timeout_recovery() {
             "params": {
                 "url": spa_url,
                 "timeout_ms": 10_000,
-                "wait_for_function": "Boolean(window.__spaReady)"
+                "wait_for_function": "Boolean(window.__spaReady)",
+                "include_text": false
             }
         })
         .to_string()
@@ -202,6 +203,7 @@ async fn test_spa_wait_rest_ws_validation_and_timeout_recovery() {
         "expected #hydrated-ok in WS HTML: {}",
         ws_resp["result"]["html"]
     );
+    assert_eq!(ws_resp["result"]["text"], "", "nobody asked for the text");
 
     // 4. Unmatched `wait_for_selector` + `timeout_ms: 400` -> HTTP 504 promptly & zero HOL blocking
     let started = Instant::now();
@@ -235,12 +237,15 @@ async fn test_spa_wait_rest_ws_validation_and_timeout_recovery() {
         None,
         Some(json!({
             "url": format!("http://{target_addr}/app"),
-            "timeout_ms": 10_000
+            "timeout_ms": 10_000,
+            "include_html": false
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "follow-up navigate: {follow_up}");
     assert_eq!(follow_up["title"], "E2E App");
+    assert_eq!(follow_up["html"], "", "nobody asked for the HTML");
+    assert_ne!(follow_up["text"], "");
 
     let _ = ws.close(None).await;
     server.stop().await;

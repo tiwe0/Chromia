@@ -10,7 +10,9 @@
 
 use std::time::{Duration, Instant};
 
-use chromia::host::{CreateInstanceRequest, HostError, InstanceManager, SpaWaitOptions};
+use chromia::host::{
+    CreateInstanceRequest, HostError, InstanceManager, NavigateOptions, SpaWaitOptions,
+};
 use chromia::profile_store::{FsProfileStore, ProfileConfig};
 use chromia::stealth::presets;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -115,12 +117,15 @@ async fn navigate_with_options_waits_for_delayed_hydration_and_validates_inputs(
         .navigate_with_options(
             "spa-hydrate-inst",
             &spa_url,
-            1,
-            Some(Duration::from_secs(5)),
-            Some(SpaWaitOptions {
-                wait_for_selector: Some("   ".into()),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(SpaWaitOptions {
+                    wait_for_selector: Some("   ".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         )
         .await
         .expect_err("whitespace-only selector must fail validation");
@@ -133,12 +138,15 @@ async fn navigate_with_options_waits_for_delayed_hydration_and_validates_inputs(
         .navigate_with_options(
             "spa-hydrate-inst",
             &spa_url,
-            1,
-            Some(Duration::from_secs(5)),
-            Some(SpaWaitOptions {
-                wait_for_function: Some("".into()),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(SpaWaitOptions {
+                    wait_for_function: Some("".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         )
         .await
         .expect_err("empty wait_for_function must fail validation");
@@ -151,12 +159,15 @@ async fn navigate_with_options_waits_for_delayed_hydration_and_validates_inputs(
         .navigate_with_options(
             "spa-hydrate-inst",
             &spa_url,
-            1,
-            Some(Duration::from_secs(5)),
-            Some(SpaWaitOptions {
-                wait_for_network_idle_ms: Some(0),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(SpaWaitOptions {
+                    wait_for_network_idle_ms: Some(0),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         )
         .await
         .expect_err("zero network idle must fail validation");
@@ -170,14 +181,17 @@ async fn navigate_with_options_waits_for_delayed_hydration_and_validates_inputs(
         .navigate_with_options(
             "spa-hydrate-inst",
             &spa_url,
-            1,
-            Some(Duration::from_secs(5)),
-            Some(SpaWaitOptions {
-                wait_for_selector: Some("#hydrated-ok".into()),
-                wait_for_function: Some("window.__spaReady === true".into()),
-                wait_for_network_idle_ms: Some(150),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(SpaWaitOptions {
+                    wait_for_selector: Some("#hydrated-ok".into()),
+                    wait_for_function: Some("window.__spaReady === true".into()),
+                    wait_for_network_idle_ms: Some(150),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         )
         .await
         .expect("navigate_with_options must wait for delayed SPA hydration");
@@ -206,9 +220,12 @@ async fn navigate_with_options_waits_for_delayed_hydration_and_validates_inputs(
     let noop_snap = handle
         .navigate_with_options(
             &spa_url,
-            1,
-            Some(Duration::from_secs(5)),
-            Some(SpaWaitOptions::default()),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(SpaWaitOptions::default()),
+                ..Default::default()
+            },
         )
         .await
         .expect("empty SpaWaitOptions must succeed as no-op");
@@ -254,12 +271,15 @@ async fn navigate_with_options_unmatched_selector_times_out_without_hol_blocking
         .navigate_with_options(
             "spa-timeout-inst",
             &format!("http://127.0.0.1:{static_port}/shell"),
-            1,
-            Some(Duration::from_millis(450)),
-            Some(SpaWaitOptions {
-                wait_for_selector: Some("#never-appears".into()),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_millis(450)),
+                wait: Some(SpaWaitOptions {
+                    wait_for_selector: Some("#never-appears".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         )
         .await;
     let elapsed = start.elapsed();
@@ -279,9 +299,11 @@ async fn navigate_with_options_unmatched_selector_times_out_without_hol_blocking
         .navigate_with_options(
             "spa-timeout-inst",
             &format!("http://127.0.0.1:{fast_port}/recover"),
-            1,
-            Some(Duration::from_secs(5)),
-            None,
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                ..Default::default()
+            },
         )
         .await
         .expect("fast navigate after SPA wait timeout must succeed");
@@ -357,12 +379,14 @@ async fn navigate_with_options_cancels_spa_wait_on_client_drop_and_destroy_insta
         manager.navigate_with_options(
             "spa-cancel-inst",
             &shell_url,
-            1,
-            None,
-            Some(SpaWaitOptions {
-                wait_for_selector: Some("#never-mounts".into()),
+            NavigateOptions {
+                max_iterations: 1,
+                wait: Some(SpaWaitOptions {
+                    wait_for_selector: Some("#never-mounts".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         ),
     )
     .await;
@@ -399,12 +423,14 @@ async fn navigate_with_options_cancels_spa_wait_on_client_drop_and_destroy_insta
             .navigate_with_options(
                 "spa-cancel-inst",
                 &url_bg,
-                1,
-                None,
-                Some(SpaWaitOptions {
-                    wait_for_selector: Some("#never-mounts-destroy".into()),
+                NavigateOptions {
+                    max_iterations: 1,
+                    wait: Some(SpaWaitOptions {
+                        wait_for_selector: Some("#never-mounts-destroy".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
+                },
             )
             .await
     });

@@ -8,7 +8,7 @@
 mod inner_text;
 mod popover;
 
-use super::arena_ops::{get_attr, has_attr, is_connected, with_dom};
+use super::arena_ops::{get_attr, has_attr, with_dom};
 use super::element_attrs::{remove_attribute_internal, set_attribute_internal};
 use super::element_layout::with_computed_layout_for_node;
 use super::wrapper::{DomWrapperCache, try_node_id, wrap_node};
@@ -22,10 +22,7 @@ use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::layout::DOMRect as Rect;
 use deno_core::v8;
-use inner_text::{
-    html_get_inner_text, html_set_inner_text, html_set_outer_text, inline_style_prop,
-    is_offset_parent_null_style,
-};
+use inner_text::{html_get_inner_text, html_set_inner_text, html_set_outer_text};
 
 const PRIV_EL_STYLE: &str = "__bo_el_style__";
 
@@ -559,45 +556,7 @@ fn html_get_offset_parent<'s>(
     let Some(id) = require_html_id(scope, args.this()) else {
         return;
     };
-    if is_offset_parent_null_style(scope, id) {
-        rv.set_null();
-        return;
-    }
-    let parent_id = with_dom(scope, |dom| {
-        if !is_connected(dom, id) {
-            return None;
-        }
-        let tag = dom
-            .get(NodeId::from_raw(id))
-            .and_then(|n| n.as_element())
-            .map(|e| e.name.local.to_ascii_lowercase())
-            .unwrap_or_default();
-        if tag == "body" || tag == "html" {
-            return None;
-        }
-        let mut cur = dom.get(NodeId::from_raw(id)).and_then(|n| n.parent);
-        for _ in 0..256 {
-            let Some(nid) = cur else { break };
-            if let Some(el) = dom.get(nid).and_then(|n| n.as_element()) {
-                let t = el.name.local.to_ascii_lowercase();
-                if t == "body" || t == "td" || t == "th" || t == "table" {
-                    return Some(nid.to_raw());
-                }
-                if let Some(st) = get_attr(dom, nid.to_raw(), "style")
-                    && let Some(pos) = inline_style_prop(&st, "position")
-                    && !pos.eq_ignore_ascii_case("static")
-                {
-                    return Some(nid.to_raw());
-                }
-            }
-            cur = dom.get(nid).and_then(|n| n.parent);
-        }
-        dom.get_elements_by_tag_name(NodeId::DOCUMENT, "body")
-            .into_iter()
-            .next()
-            .map(NodeId::to_raw)
-    })
-    .flatten();
+    let parent_id = crate::view::offset_parent(scope, id);
     match parent_id.and_then(|pid| wrap_node(scope, pid)) {
         Some(obj) => rv.set(obj.into()),
         None => rv.set_null(),

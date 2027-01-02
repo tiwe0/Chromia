@@ -143,7 +143,9 @@ fn extract_subject_pseudo_name(selector: &Selector) -> Option<Box<str>> {
                     PseudoElement::Placeholder => Box::from("placeholder"),
                     PseudoElement::Selection => Box::from("selection"),
                     PseudoElement::Custom(s) => s.to_ascii_lowercase().into_boxed_str(),
-                    PseudoElement::Part(_) | PseudoElement::Slotted(_) => return None,
+                    PseudoElement::Part(_)
+                    | PseudoElement::Slotted(_)
+                    | PseudoElement::Function(_) => return None,
                 };
                 found = Some(name);
             }
@@ -566,13 +568,13 @@ fn apply_rule_decls(
 }
 
 /// Composite epoch validating [`ComputedStyleCache`] entries across stylesheet,
-/// inline-style/attribute, DOM/layout, media environment, and adopted-sheet
-/// mutations.
+/// DOM, media environment, and adopted-sheet mutations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ComputedCacheEpoch {
     pub(crate) style_epoch: u64,
     pub(crate) computed_style_epoch: u64,
-    pub(crate) layout_gen: u64,
+    /// Everything in the document: nodes, attributes, states such as `:hover`.
+    pub(crate) dom_version: u64,
     pub(crate) media_sig: u64,
     pub(crate) adopted_sig: u64,
 }

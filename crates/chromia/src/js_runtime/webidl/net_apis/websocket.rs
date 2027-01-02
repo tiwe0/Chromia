@@ -1,7 +1,7 @@
 //! Native V8 implementation of WHATWG WebSockets §9.3 `WebSocket`
 //! (`[Exposed=(Window,Worker)]`, inherits `EventTarget`).
 //!
-//! Async connect/recv/close I/O lives in `websocket_io.rs`.
+//! What comes of the connection lives in `websocket_io.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -11,17 +11,19 @@ use base64::Engine as _;
 use deno_core::v8;
 
 use super::shared::{
-    MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, current_generation,
-    fire_close_event, get_event_handler, get_net_op, resolve_url_against_location,
-    schedule_macrotask, set_event_handler, url_origin_string,
+    MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, fire_close_event,
+    fire_simple_event, get_event_handler, get_net_op, set_event_handler, url_origin_string,
 };
-use super::websocket_io::{close_ws_id_with_reason, start_ws_connect};
+use super::websocket_io::{connect, send_close};
+use crate::js_runtime::extensions::websocket_ext::NO_CODE;
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers::schedule_macrotask;
 
 pub(super) const WS_CONNECTING: u16 = 0;
 pub(super) const WS_OPEN: u16 = 1;
@@ -42,7 +44,6 @@ pub(super) struct WebSocketState {
     pub protocol: String,
     pub binary_type: String,
     pub ws_id: i32,
-    pub generation: u64,
 }
 
 fn is_valid_subprotocol_token(s: &str) -> bool {
@@ -75,15 +76,15 @@ fn is_valid_subprotocol_token(s: &str) -> bool {
 }
 
 /// Normalize & validate `WebSocket(url)` per WHATWG WebSockets §9.3:
-/// resolves relative URLs against `location.href`, upgrades `http:`->`ws:` and
+/// resolves relative URLs against the base URL, upgrades `http:`->`ws:` and
 /// `https:`->`wss:`, rejects fragments `#` and non-ws/wss schemes with
 /// `SyntaxError`.
 fn parse_websocket_url(scope: &mut v8::PinScope, raw: &str) -> Result<String, String> {
-    let resolved = resolve_url_against_location(scope, raw)?;
-    let mut parsed = url::Url::parse(&resolved).map_err(|e| e.to_string())?;
-    if parsed.fragment().is_some() {
+    let mut parsed =
+        resolve_url(scope, raw).ok_or_else(|| format!("The URL '{raw}' is invalid."))?;
+    if let Some(fragment) = parsed.fragment() {
         return Err(format!(
-            "The URL '{raw}' contains a fragment identifier ('#'). Fragment identifiers are not allowed in WebSocket URLs."
+            "The URL contains a fragment identifier ('{fragment}'). Fragment identifiers are not allowed in WebSocket URLs."
         ));
     }
     match parsed.scheme() {
@@ -244,7 +245,6 @@ fn ws_ctor<'s>(
     };
 
     let origin = url_origin_string(&ws_url);
-    let generation = current_generation(scope);
     let this = args.this();
     let state = Rc::new(RefCell::new(WebSocketState {
         url: ws_url.clone(),
@@ -255,10 +255,9 @@ fn ws_ctor<'s>(
         protocol: String::new(),
         binary_type: "blob".to_string(),
         ws_id: -1,
-        generation,
     }));
     WebIdlStore::wrap(scope, this, InterfaceId::WebSocket, state);
-    start_ws_connect(scope, this, &ws_url);
+    connect(scope, this, &ws_url);
 }
 
 fn ws_send<'s>(
@@ -344,46 +343,23 @@ fn ws_send<'s>(
     }
 }
 
-fn ws_finish_close_cb<'s>(
+/// The end of a socket that the page closed before there was a connection.
+fn ws_never_opened_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
+    let Ok(ws_obj) = v8::Local::<v8::Object>::try_from(args.data()) else {
         return;
     };
-    let Some(ws_obj) = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let code = arr
-        .get_index(scope, 1)
-        .and_then(|v| v.uint32_value(scope))
-        .unwrap_or(1000) as u16;
-    let reason = arr
-        .get_index(scope, 2)
-        .and_then(|v| v.to_string(scope))
-        .map(|s| s.to_rust_string_lossy(scope))
-        .unwrap_or_default();
     let Some(rc) =
         WebIdlStore::clone_rc::<WebSocketState>(scope, ws_obj.into(), InterfaceId::WebSocket)
     else {
         return;
     };
-    let should_fire = {
-        let mut st = rc.borrow_mut();
-        if st.generation != current_generation(scope) || st.ready_state == WS_CLOSED {
-            false
-        } else {
-            st.ready_state = WS_CLOSED;
-            true
-        }
-    };
-    if should_fire {
-        fire_close_event(scope, ws_obj, true, code, &reason);
-    }
+    rc.borrow_mut().ready_state = WS_CLOSED;
+    fire_simple_event(scope, ws_obj, "error");
+    fire_close_event(scope, ws_obj, false, 1006, "");
 }
 
 fn ws_close<'s>(
@@ -391,7 +367,7 @@ fn ws_close<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let mut code = 1000u16;
+    let mut code = NO_CODE;
     if args.length() >= 1 && !args.get(0).is_undefined() {
         let Some(raw) = args.get(0).uint32_value(scope) else {
             return;
@@ -431,30 +407,24 @@ fn ws_close<'s>(
     else {
         return;
     };
-    let ws_id = {
+    let (was, ws_id) = {
         let mut st = rc.borrow_mut();
         if st.ready_state >= WS_CLOSING {
             return;
         }
-        st.ready_state = WS_CLOSING;
-        let id = st.ws_id;
-        st.ws_id = -1;
-        id
+        (std::mem::replace(&mut st.ready_state, WS_CLOSING), st.ws_id)
     };
-    close_ws_id_with_reason(scope, ws_id, code, &reason);
-
-    let code_v = v8::Integer::new_from_unsigned(scope, u32::from(code));
-    let reason_v: v8::Local<v8::Value> = v8_str(scope, &reason)
-        .map(Into::into)
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    let data = v8::Array::new_with_elements(scope, &[this.into(), code_v.into(), reason_v]);
-    if let Some(cb) = v8::Function::builder(ws_finish_close_cb)
+    if was == WS_OPEN {
+        send_close(scope, ws_id, code, &reason);
+        return;
+    }
+    if let Some(cb) = v8::Function::builder(ws_never_opened_cb)
         .length(0)
-        .data(data.into())
+        .data(this.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
     {
-        schedule_macrotask(scope, cb, 0);
+        schedule_macrotask(scope, cb);
     }
 }
 

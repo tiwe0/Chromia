@@ -49,7 +49,7 @@ pub fn op_dom_get_tag_name(state: &mut OpState, #[smi] node_id: i32) -> String {
         .dom
         .get(id)
         .and_then(|n| n.as_element())
-        .map(|e| e.name.local.clone())
+        .map(|e| e.name.local.to_string())
         .unwrap_or_default()
 }
 
@@ -135,7 +135,7 @@ pub fn op_dom_get_attribute_names(state: &mut OpState, #[smi] node_id: i32) -> V
         .dom
         .get(id)
         .and_then(|n| n.as_element())
-        .map(|e| e.attrs.iter().map(|a| a.name.local.clone()).collect())
+        .map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect())
         .unwrap_or_default()
 }
 
@@ -765,9 +765,7 @@ pub fn op_dom_get_all_computed_styles(
     #[smi] node_id: i32,
 ) -> HashMap<String, String> {
     let state = state.borrow_mut::<DomState>();
-    if state.cached_rules.is_empty() && !state.stylesheets.is_empty() {
-        state.update_cached_rules();
-    }
+    state.ensure_cached_rules();
     let id = NodeId::from_raw(node_id as u32);
     let dom_el = if let Some(el) = DomElement::new(&state.dom, id) {
         el
@@ -833,9 +831,7 @@ pub fn op_dom_get_computed_style(
     #[string] property: &str,
 ) -> String {
     let state = state.borrow_mut::<DomState>();
-    if state.cached_rules.is_empty() && !state.stylesheets.is_empty() {
-        state.update_cached_rules();
-    }
+    state.ensure_cached_rules();
     let id = NodeId::from_raw(node_id as u32);
     let ctx = calc_context_from(state);
 
@@ -981,7 +977,9 @@ pub fn op_dom_attach_shadow(state: &mut OpState, #[smi] node_id: i32, #[string] 
         "closed" => crate::dom::node::ShadowRootMode::Closed,
         _ => crate::dom::node::ShadowRootMode::Open,
     };
-    let shadow_id = state.dom.create_shadow_root(id, shadow_mode);
+    let shadow_id = state
+        .dom
+        .create_shadow_root(id, shadow_mode, Default::default());
     shadow_id.to_raw() as i32
 }
 
@@ -1028,7 +1026,7 @@ pub fn op_dom_get_stylesheet_rules(state: &mut OpState, #[smi] index: i32) -> Ve
     let mut rules = Vec::new();
     for rule in &stylesheet.rules {
         if let crate::css_parser::ast::Rule::Qualified(qr) = rule {
-            let selector_text = tokens_to_string(&qr.prelude);
+            let selector_text = crate::css_parser::plain(qr.text);
             if selector_text.is_empty() {
                 continue;
             }
@@ -1053,17 +1051,6 @@ pub fn op_dom_get_stylesheet_rules(state: &mut OpState, #[smi] index: i32) -> Ve
         }
     }
     rules
-}
-
-#[op2]
-#[string]
-pub fn op_dom_get_base_url(state: &mut OpState) -> String {
-    let state = state.borrow::<DomState>();
-    state
-        .base_url
-        .as_ref()
-        .map(|u| u.to_string())
-        .unwrap_or_else(|| "about:blank".to_string())
 }
 
 #[op2]
@@ -1191,16 +1178,7 @@ pub fn op_create_child_realm<'s>(
         }
     }
 
-    // Create the child context (vanilla v8::Context — full native intrinsics).
-    let child_ctx = v8::Context::new(scope, v8::ContextOptions::default());
-
-    // Copy parent's security token to child so V8 treats the contexts as
-    // same-origin (about:blank inherits the parent origin in Chrome).
-    // Without this, accessing child-realm objects from the parent scope
-    // throws "TypeError: no access" via V8's cross-context security check.
-    let parent_ctx = scope.get_current_context();
-    let parent_tok = parent_ctx.get_security_token(scope);
-    child_ctx.set_security_token(parent_tok);
+    let child_ctx = crate::js_runtime::native_fns::new_frame_context(scope);
 
     // Set up the child context.  Returns None on any fatal V8 allocation
     // failure (extremely rare); the outer code falls back to undefined.
@@ -1450,7 +1428,6 @@ deno_core::extension!(
         op_dom_get_stylesheet_rules,
         op_dom_attach_shadow,
         op_dom_get_shadow_root,
-        op_dom_get_base_url,
         op_dom_storage_get,
         op_dom_storage_set,
         op_dom_storage_remove,

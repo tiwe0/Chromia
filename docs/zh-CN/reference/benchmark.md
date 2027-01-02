@@ -47,7 +47,7 @@ Release 构建、同机器、同出口 IP、同小时完成。表中名称记录
 
 ### 历史引擎迁移说明（`deno_core 0.403`）
 
-此前迁移中定位并修复的三项问题在 `0.2.1` 中持续生效：(1) `op_fetch` 与 `op_timer_sleep` 使用 `async(deferred)` 而非 `async(lazy)`，保持异步收敛节奏；(2) `performance.memory` 按 100 KB 量化并在单页内保持稳定；(3) `document.currentScript` 将 `.src` 解析为绝对 URL，供 PoW 脚本定位自身。
+此前迁移中定位并修复的三项问题在 `0.2.1` 中持续生效：(1) `op_fetch` 使用 `async(deferred)` 而非 `async(lazy)`，保持异步收敛节奏；(2) `performance.memory` 按 100 KB 量化并在单页内保持稳定；(3) `document.currentScript` 将 `.src` 解析为绝对 URL，供 PoW 脚本定位自身。
 
 ## 3. 单实例跨标签 `SubresourceCache`（`0.2.1`）
 

@@ -3,8 +3,8 @@
 //!
 //! # Architecture & Spec Guarantees
 //! - **Zero parse overhead**: starts unbuilt (`built == false`), so HTML
-//!   parsing pays a single branch per tree mutation and builds the index in one
-//!   cache-friendly pre-order DFS pass on the first query.
+//!   parsing pays a single branch per tree mutation. The index is built in one
+//!   cache-friendly pre-order DFS pass when queries have cost as much without it.
 //! - **Strict main-document scoping**: indexes ONLY nodes reachable via
 //!   `first_child`/`next_sibling` from `NodeId::DOCUMENT`. `ShadowRoot`
 //!   subtrees, `<template>.content` fragments, detached subtrees, and
@@ -17,25 +17,33 @@
 //!   `#id`s always resolve to the first connected element in tree order and any
 //!   connected subtree query answers in `O(log N + K)` via binary-searched
 //!   `(lo, hi)` rank ranges.
-//! - **Mutation-proof attribute tracking**: `Dom::get_mut` records mutated
-//!   connected nodes in a deduplicated dirty queue flushed lazily before the
-//!   next query, so even direct `attrs` edits outside `Dom` methods can never
-//!   leave stale `#id` or `.class` entries.
+//! - **Mutation-proof attribute tracking**: `Dom::get_mut` records connected
+//!   elements with the id and classes they had before the change in a
+//!   deduplicated dirty map flushed lazily before the next query, so even direct
+//!   `attrs` edits outside `Dom` methods can never leave stale `#id` or `.class`
+//!   entries.
+//! - **No copies of names**: what an element is called is read from the element;
+//!   the index costs a rank per node and an id per entry of a bucket.
 
 #[path = "query_fast.rs"]
 mod query_fast;
 
 use crate::dom::arena::Dom;
-use crate::dom::node::{ElementData, NodeId};
+use crate::dom::node::{ElementData, Node, NodeId};
 use crate::layout::fast_hash::{DenseBitSet, FastMap, split_ascii_whitespace};
+use std::borrow::Cow;
 
-/// Mirror of `arena::WALK_LIMIT` for cycle-safe iterative walkers.
-pub(super) const WALK_LIMIT: usize = 2_000_000;
 /// Maximum ancestor/descendant chain walk before deferring to rebuild/walk.
 const MAX_TREE_DEPTH: usize = 10_000;
-/// Maximum incremental subtree attach size before deferring to a single linear
-/// lazy rebuild on the next query.
-const MAX_INCREMENTAL_ATTACH_NODES: usize = 256;
+/// Maximum size of a subtree that comes or goes before deferring to a single
+/// linear lazy rebuild on the next query.
+const MAX_INCREMENTAL_NODES: usize = 256;
+/// How many entries of its lists, for each node of the page, the index moves
+/// between two queries before it is cheaper to build it anew. To take all items
+/// out of a long list would move the rest of it every time.
+const MOVES_PER_NODE: usize = 64;
+/// Building the index costs about as much as looking at every node so often.
+const LOOKS_PER_INDEX: usize = 8;
 /// Maximum pending attribute-dirty elements before deferring to a lazy rebuild.
 const MAX_DIRTY_ELEMENTS: usize = 512;
 /// Initial pre-order rank stride (`2^32` gap between adjacent nodes).
@@ -44,25 +52,38 @@ const RANK_SHIFT: u32 = 32;
 /// appends preserve ample headroom for future insertions.
 const MAX_INSERT_STEP: u64 = 1u64 << 24;
 
-#[derive(Debug, Clone)]
-struct IndexedElemSlot {
-    id_val: Option<Box<str>>,
-    tag_lower: Box<str>,
+/// The id and the classes under which an element is in the buckets.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Filed {
+    id: Option<Box<str>>,
     classes: Vec<Box<str>>,
+}
+
+impl Filed {
+    fn of(el: &ElementData) -> Self {
+        Self {
+            id: id_of(el).map(Box::from),
+            classes: classes_of(el).map(Box::from).collect(),
+        }
+    }
 }
 
 /// Lazy incremental `#id` / `tag` / `.class` index for `NodeId::DOCUMENT`.
 #[derive(Debug, Default)]
 pub(crate) struct DomQueryIndex {
     built: bool,
+    /// How many nodes queries have looked at while there was no index.
+    looked_at: usize,
     in_main_doc: DenseBitSet,
     ranks: Vec<u64>,
-    slots: Vec<Option<IndexedElemSlot>>,
     pub(super) by_id: FastMap<Box<str>, Vec<NodeId>>,
     pub(super) by_tag: FastMap<Box<str>, Vec<NodeId>>,
     pub(super) by_class: FastMap<Box<str>, Vec<NodeId>>,
-    dirty_bitset: DenseBitSet,
-    dirty_elements: Vec<NodeId>,
+    /// The elements that may have changed since the last query, with what they
+    /// were called before.
+    dirty: FastMap<NodeId, Filed>,
+    /// How many entries of the lists have moved since the last query.
+    moved: usize,
 }
 
 impl DomQueryIndex {
@@ -75,305 +96,208 @@ impl DomQueryIndex {
         self.built
     }
 
-    /// Record a potential attribute edit on `id` from `Dom::get_mut`.
-    /// O(1) (~2 ns) when unbuilt or off-document; deduplicated via `dirty_bitset`.
+    /// Whether queries have cost as much as an index for `nodes` nodes.
+    pub(super) fn is_due(&self, nodes: usize) -> bool {
+        self.looked_at >= nodes.saturating_mul(LOOKS_PER_INDEX)
+    }
+
+    /// A query has looked at so many nodes, one after the other.
+    pub(super) fn looked_at(&mut self, nodes: usize) {
+        self.looked_at = self.looked_at.saturating_add(nodes);
+    }
+
+    /// Forget everything until it is worth it again.
+    fn give_up(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether keeping up with the changes costs more than starting again.
+    fn is_too_costly(&self) -> bool {
+        self.moved > self.ranks.len().saturating_mul(MOVES_PER_NODE)
+    }
+
+    /// Record a potential attribute edit on `node` from `Dom::get_mut`, before
+    /// it happens. O(1) (~2 ns) when unbuilt or off-document.
     #[inline]
-    pub(crate) fn mark_node_mutated(&mut self, id: NodeId) {
-        if !self.built || !self.in_main_doc.contains(id.0) {
-            return;
-        }
-        if self.dirty_bitset.insert(id.0) {
-            self.dirty_elements.push(id);
-            if self.dirty_elements.len() > MAX_DIRTY_ELEMENTS {
-                self.built = false;
-            }
+    pub(crate) fn before_change(&mut self, node: &Node) {
+        if self.built && self.in_main_doc.contains(node.id.index()) {
+            self.mark_dirty(node);
         }
     }
 
-    fn clear_storage(&mut self) {
-        let cap = self.ranks.len();
-        self.in_main_doc.clear_zeroed(cap);
-        self.dirty_bitset.clear_zeroed(cap);
-        self.dirty_elements.clear();
-        self.ranks.clear();
-        self.slots.clear();
-        self.by_id.clear();
-        self.by_tag.clear();
-        self.by_class.clear();
+    fn mark_dirty(&mut self, node: &Node) {
+        let Some(el) = node.as_element() else {
+            return;
+        };
+        self.dirty.entry(node.id).or_insert_with(|| Filed::of(el));
+        if self.dirty.len() > MAX_DIRTY_ELEMENTS {
+            self.give_up();
+        }
     }
 
     #[inline]
     fn rank_of(&self, id: NodeId) -> u64 {
-        self.ranks.get(id.0).copied().unwrap_or(0)
+        self.ranks.get(id.index()).copied().unwrap_or(0)
     }
 
     #[inline]
     fn set_rank(&mut self, id: NodeId, rank: u64) {
-        if self.ranks.len() <= id.0 {
-            self.ranks.resize(id.0 + 1, 0);
+        if self.ranks.len() <= id.index() {
+            self.ranks.resize(id.index() + 1, 0);
         }
-        self.ranks[id.0] = rank;
-    }
-
-    #[inline]
-    fn set_slot(&mut self, id: NodeId, slot: Option<IndexedElemSlot>) {
-        if self.slots.len() <= id.0 {
-            self.slots.resize_with(id.0 + 1, || None);
-        }
-        self.slots[id.0] = slot;
+        self.ranks[id.index()] = rank;
     }
 
     /// Build the index in a single pre-order DFS pass over `NodeId::DOCUMENT`.
     fn rebuild(&mut self, dom: &Dom) {
-        self.clear_storage();
-        let node_cap = dom.raw_node_capacity();
-        self.ranks.resize(node_cap, 0);
-        self.slots.resize_with(node_cap, || None);
-
-        let mut stack: Vec<NodeId> = vec![NodeId::DOCUMENT];
-        let mut visited = DenseBitSet::default();
-        let mut order: u64 = 0;
-
-        while let Some(nid) = stack.pop() {
-            if !visited.insert(nid.0) {
-                continue;
-            }
-            if (order as usize) >= WALK_LIMIT {
-                break;
-            }
-            let Some(node) = dom.get(nid) else {
-                continue;
-            };
-            order += 1;
+        self.give_up();
+        self.ranks.resize(dom.raw_node_capacity(), 0);
+        for (order, node) in (1..).zip(dom.preorder(NodeId::DOCUMENT)) {
             let rank = order << RANK_SHIFT;
-            self.in_main_doc.insert(nid.0);
-            self.set_rank(nid, rank);
-
-            if let Some(el) = node.as_element() {
-                let slot = extract_elem_slot(el);
-                if let Some(ref id_val) = slot.id_val {
-                    self.by_id.entry(id_val.clone()).or_default().push(nid);
-                }
-                self.by_tag
-                    .entry(slot.tag_lower.clone())
-                    .or_default()
-                    .push(nid);
-                for cls in &slot.classes {
-                    self.by_class.entry(cls.clone()).or_default().push(nid);
-                }
-                self.set_slot(nid, Some(slot));
-            }
-
-            let mut child = node.last_child;
-            while let Some(cid) = child {
-                stack.push(cid);
-                child = dom.get(cid).and_then(|n| n.prev_sibling);
-            }
+            self.in_main_doc.insert(node.id.index());
+            self.set_rank(node.id, rank);
+            self.file(node, rank);
         }
         self.built = true;
+    }
+
+    /// Put `node` into the buckets of its name, its id and its classes.
+    fn file(&mut self, node: &Node, rank: u64) {
+        let Some(el) = node.as_element() else {
+            return;
+        };
+        if let Some(tag) = tag_of(el) {
+            self.moved += insert_sorted(&mut self.by_tag, &tag, node.id, rank, &self.ranks);
+        }
+        if let Some(id) = id_of(el) {
+            self.moved += insert_sorted(&mut self.by_id, id, node.id, rank, &self.ranks);
+        }
+        for class in classes_of(el) {
+            self.moved += insert_sorted(&mut self.by_class, class, node.id, rank, &self.ranks);
+        }
     }
 
     pub(super) fn ensure_ready(&mut self, dom: &Dom) {
         if !self.built {
             self.rebuild(dom);
-        } else if !self.dirty_elements.is_empty() {
+        } else if !self.dirty.is_empty() {
             self.flush_dirty_elements(dom);
         }
+        self.moved = 0;
     }
 
     /// Reconcile `#id` and `.class` buckets for elements mutated via `Dom::get_mut`.
     fn flush_dirty_elements(&mut self, dom: &Dom) {
-        let dirty = std::mem::take(&mut self.dirty_elements);
-        for nid in dirty {
-            self.dirty_bitset.remove(nid.0);
-            if !self.in_main_doc.contains(nid.0) {
-                continue;
-            }
+        for (nid, old) in std::mem::take(&mut self.dirty) {
             let Some(el) = dom.get(nid).and_then(|n| n.as_element()) else {
                 continue;
             };
-            let new_id = extract_id_attr(el);
-            let new_classes = extract_class_tokens(el);
-
-            let Some(old_slot) = self.slots.get(nid.0).and_then(Option::as_ref) else {
-                continue;
-            };
-            let id_changed = old_slot.id_val.as_deref() != new_id;
-            let classes_changed = old_slot.classes.len() != new_classes.len()
-                || old_slot
-                    .classes
-                    .iter()
-                    .zip(new_classes.iter())
-                    .any(|(a, b)| a.as_ref() != *b);
-            if !id_changed && !classes_changed {
-                continue;
-            }
-
+            let new = Filed::of(el);
             let rank = self.rank_of(nid);
-            let old_id = old_slot.id_val.clone();
-            let old_classes = if classes_changed {
-                old_slot.classes.clone()
-            } else {
-                Vec::new()
-            };
-
-            if id_changed {
-                if let Some(ref prev) = old_id {
+            if old.id != new.id {
+                if let Some(prev) = &old.id {
                     remove_sorted(&mut self.by_id, prev, nid, &self.ranks);
                 }
-                if let Some(next) = new_id {
+                if let Some(next) = &new.id {
                     insert_sorted(&mut self.by_id, next, nid, rank, &self.ranks);
                 }
             }
-            if classes_changed {
-                for prev in &old_classes {
-                    if !new_classes.contains(&prev.as_ref()) {
-                        remove_sorted(&mut self.by_class, prev, nid, &self.ranks);
-                    }
-                }
-                for &next in &new_classes {
-                    if !old_classes.iter().any(|c| c.as_ref() == next) {
-                        insert_sorted(&mut self.by_class, next, nid, rank, &self.ranks);
-                    }
-                }
+            for prev in old.classes.iter().filter(|c| !new.classes.contains(c)) {
+                remove_sorted(&mut self.by_class, prev, nid, &self.ranks);
             }
-            if let Some(slot) = self.slots.get_mut(nid.0).and_then(Option::as_mut) {
-                if id_changed {
-                    slot.id_val = new_id.map(Box::from);
-                }
-                if classes_changed {
-                    slot.classes = new_classes.into_iter().map(Box::from).collect();
-                }
+            for next in new.classes.iter().filter(|c| !old.classes.contains(c)) {
+                insert_sorted(&mut self.by_class, next, nid, rank, &self.ranks);
             }
         }
     }
 
     /// Incrementally remove `root` and its descendants from the main-document index.
     pub(crate) fn on_detach(&mut self, dom: &Dom, root: NodeId) {
-        if !self.built || !self.in_main_doc.contains(root.0) {
+        if !self.built || !self.in_main_doc.contains(root.index()) {
             return;
         }
-        let mut stack = vec![root];
-        let mut steps = 0usize;
-        while let Some(nid) = stack.pop() {
-            steps += 1;
-            if steps > WALK_LIMIT {
-                self.built = false;
+        for (before, node) in dom.preorder(root).enumerate() {
+            if before == MAX_INCREMENTAL_NODES || self.is_too_costly() {
+                self.give_up();
                 return;
             }
-            if !self.in_main_doc.contains(nid.0) {
-                continue;
+            self.in_main_doc.remove(node.id.index());
+            self.unfile(node);
+        }
+        // Only now: the buckets are in the order of the ranks.
+        for node in dom.preorder(root) {
+            self.set_rank(node.id, 0);
+        }
+    }
+
+    /// Take `node` out of its buckets.
+    fn unfile(&mut self, node: &Node) {
+        let Some(el) = node.as_element() else {
+            return;
+        };
+        if let Some(tag) = tag_of(el) {
+            self.moved += remove_sorted(&mut self.by_tag, &tag, node.id, &self.ranks);
+        }
+        if let Some(old) = self.dirty.remove(&node.id) {
+            if let Some(id) = &old.id {
+                self.moved += remove_sorted(&mut self.by_id, id, node.id, &self.ranks);
             }
-            self.in_main_doc.remove(nid.0);
-            self.dirty_bitset.remove(nid.0);
-            if let Some(slot) = self.slots.get_mut(nid.0).and_then(Option::take) {
-                if let Some(ref id_val) = slot.id_val {
-                    remove_sorted(&mut self.by_id, id_val, nid, &self.ranks);
-                }
-                remove_sorted(&mut self.by_tag, &slot.tag_lower, nid, &self.ranks);
-                for cls in &slot.classes {
-                    remove_sorted(&mut self.by_class, cls, nid, &self.ranks);
-                }
+            for class in &old.classes {
+                self.moved += remove_sorted(&mut self.by_class, class, node.id, &self.ranks);
             }
-            if nid.0 < self.ranks.len() {
-                self.ranks[nid.0] = 0;
-            }
-            if let Some(node) = dom.get(nid) {
-                let mut child = node.last_child;
-                while let Some(cid) = child {
-                    stack.push(cid);
-                    child = dom.get(cid).and_then(|n| n.prev_sibling);
-                }
-            }
+            return;
+        }
+        if let Some(id) = id_of(el) {
+            self.moved += remove_sorted(&mut self.by_id, id, node.id, &self.ranks);
+        }
+        for class in classes_of(el) {
+            self.moved += remove_sorted(&mut self.by_class, class, node.id, &self.ranks);
         }
     }
 
     /// Incrementally insert `child`'s subtree into the main-document index after
     /// `child` has already been linked under `parent`.
     pub(crate) fn on_attach(&mut self, dom: &Dom, parent: NodeId, child: NodeId) {
-        if !self.built || !self.in_main_doc.contains(parent.0) {
+        if !self.built || !self.in_main_doc.contains(parent.index()) {
             return;
         }
-        let mut preorder: Vec<NodeId> = Vec::with_capacity(8);
-        let mut stack = vec![child];
-        while let Some(nid) = stack.pop() {
-            if preorder.len() >= MAX_INCREMENTAL_ATTACH_NODES {
-                self.built = false;
-                return;
-            }
-            preorder.push(nid);
-            if let Some(node) = dom.get(nid) {
-                let mut c = node.last_child;
-                while let Some(cid) = c {
-                    stack.push(cid);
-                    c = dom.get(cid).and_then(|n| n.prev_sibling);
-                }
-            }
-        }
-        if preorder.is_empty() {
-            return;
-        }
-
-        let Some(child_node) = dom.get(child) else {
+        let most = MAX_INCREMENTAL_NODES + 1;
+        let count = dom.preorder(child).take(most).count();
+        let gap = self.ranks_around(dom, parent, child);
+        let Some((lo, hi)) = gap.filter(|(lo, hi)| {
+            count < most
+                && !self.is_too_costly()
+                && hi.checked_sub(*lo).is_some_and(|gap| gap > count as u64)
+        }) else {
+            self.give_up();
             return;
         };
-        let lo = match child_node.prev_sibling {
-            Some(prev) => {
-                let Some(rm) = rightmost_descendant(dom, prev) else {
-                    self.built = false;
-                    return;
-                };
-                if !self.in_main_doc.contains(rm.0) {
-                    self.built = false;
-                    return;
-                }
-                self.rank_of(rm)
-            }
-            None => self.rank_of(parent),
-        };
-        let hi = match child_node.next_sibling {
-            Some(next) => {
-                if !self.in_main_doc.contains(next.0) {
-                    self.built = false;
-                    return;
-                }
-                self.rank_of(next)
-            }
-            None => {
-                let Some(r) = self.next_rank_after_subtree(dom, parent) else {
-                    self.built = false;
-                    return;
-                };
-                r
-            }
-        };
-
-        let count = preorder.len() as u64;
-        if hi <= lo || (hi - lo) <= count {
-            self.built = false;
-            return;
+        let step = ((hi - lo) / (count as u64 + 1)).clamp(1, MAX_INSERT_STEP);
+        for (i, node) in (1..).zip(dom.preorder(child)) {
+            let rank = lo + i * step;
+            self.in_main_doc.insert(node.id.index());
+            self.set_rank(node.id, rank);
+            self.file(node, rank);
         }
-        let step = ((hi - lo) / (count + 1)).clamp(1, MAX_INSERT_STEP);
+    }
 
-        for (i, nid) in preorder.into_iter().enumerate() {
-            let rank = lo + ((i as u64) + 1) * step;
-            self.in_main_doc.insert(nid.0);
-            self.dirty_bitset.remove(nid.0);
-            self.set_rank(nid, rank);
-            if let Some(el) = dom.get(nid).and_then(|n| n.as_element()) {
-                let slot = extract_elem_slot(el);
-                if let Some(ref id_val) = slot.id_val {
-                    insert_sorted(&mut self.by_id, id_val, nid, rank, &self.ranks);
-                }
-                insert_sorted(&mut self.by_tag, &slot.tag_lower, nid, rank, &self.ranks);
-                for cls in &slot.classes {
-                    insert_sorted(&mut self.by_class, cls, nid, rank, &self.ranks);
-                }
-                self.set_slot(nid, Some(slot));
-            } else {
-                self.set_slot(nid, None);
-            }
-        }
+    /// The ranks of the nodes before and after the subtree of `child`, a new
+    /// child of `parent`. `None` if one of them has no rank.
+    fn ranks_around(&self, dom: &Dom, parent: NodeId, child: NodeId) -> Option<(u64, u64)> {
+        let node = dom.get(child)?;
+        let before = match node.prev_sibling {
+            Some(prev) => rightmost_descendant(dom, prev)?,
+            None => parent,
+        };
+        let hi = match node.next_sibling {
+            Some(next) => self.known_rank(next)?,
+            None => self.next_rank_after_subtree(dom, parent)?,
+        };
+        Some((self.known_rank(before)?, hi))
+    }
+
+    fn known_rank(&self, id: NodeId) -> Option<u64> {
+        Some(self.rank_of(id)).filter(|rank| *rank > 0)
     }
 
     /// Return the pre-order rank of the first node strictly following `root`'s
@@ -404,7 +328,7 @@ impl DomQueryIndex {
     /// descendant of `root` iff `lo < rank[n] < hi`. Returns `None` when `root`
     /// is off-document or exceeds the depth guard.
     pub(super) fn subtree_rank_range(&self, dom: &Dom, root: NodeId) -> Option<(u64, u64)> {
-        if !self.in_main_doc.contains(root.0) {
+        if !self.in_main_doc.contains(root.index()) {
             return None;
         }
         let lo = self.rank_of(root);
@@ -434,150 +358,6 @@ impl DomQueryIndex {
         let end = start + bucket[start..].partition_point(|&n| self.rank_of(n) < hi);
         &bucket[start..end]
     }
-
-    pub(super) fn find_id_in_range(&self, target: &str, lo: u64, hi: u64) -> Option<NodeId> {
-        let bucket = self.by_id.get(target)?;
-        self.slice_in_range(bucket, lo, hi).first().copied()
-    }
-
-    pub(super) fn query_id_all_in_range(
-        &self,
-        target: &str,
-        lo: u64,
-        hi: u64,
-        first_only: bool,
-    ) -> Vec<u32> {
-        let Some(bucket) = self.by_id.get(target) else {
-            return Vec::new();
-        };
-        let slice = self.slice_in_range(bucket, lo, hi);
-        if first_only {
-            slice.first().map(|n| vec![n.to_raw()]).unwrap_or_default()
-        } else {
-            slice.iter().map(|n| n.to_raw()).collect()
-        }
-    }
-
-    pub(super) fn query_tag_in_range(
-        &self,
-        tag_lower: &str,
-        lo: u64,
-        hi: u64,
-        first_only: bool,
-    ) -> Vec<u32> {
-        let Some(bucket) = self.by_tag.get(tag_lower) else {
-            return Vec::new();
-        };
-        let slice = self.slice_in_range(bucket, lo, hi);
-        if first_only {
-            slice.first().map(|n| vec![n.to_raw()]).unwrap_or_default()
-        } else {
-            slice.iter().map(|n| n.to_raw()).collect()
-        }
-    }
-
-    pub(super) fn query_classes_in_range(
-        &self,
-        dom: &Dom,
-        classes: &[&str],
-        lo: u64,
-        hi: u64,
-        first_only: bool,
-    ) -> Vec<u32> {
-        if classes.is_empty() {
-            return Vec::new();
-        }
-        let mut best_idx = 0usize;
-        let mut best_slice: &[NodeId] = &[];
-        for (i, &cls) in classes.iter().enumerate() {
-            let Some(bucket) = self.by_class.get(cls) else {
-                return Vec::new();
-            };
-            let s = self.slice_in_range(bucket, lo, hi);
-            if s.is_empty() {
-                return Vec::new();
-            }
-            if i == 0 || s.len() < best_slice.len() {
-                best_idx = i;
-                best_slice = s;
-            }
-        }
-        if classes.len() == 1 {
-            return if first_only {
-                vec![best_slice[0].to_raw()]
-            } else {
-                best_slice.iter().map(|n| n.to_raw()).collect()
-            };
-        }
-        let mut out = Vec::new();
-        for &nid in best_slice {
-            let Some(el) = dom.get(nid).and_then(|n| n.as_element()) else {
-                continue;
-            };
-            if classes
-                .iter()
-                .enumerate()
-                .all(|(i, &req)| i == best_idx || elem_has_class_ascii(el, req))
-            {
-                out.push(nid.to_raw());
-                if first_only {
-                    break;
-                }
-            }
-        }
-        out
-    }
-
-    pub(super) fn query_tag_class_in_range(
-        &self,
-        dom: &Dom,
-        tag_lower: &str,
-        cls: &str,
-        lo: u64,
-        hi: u64,
-        first_only: bool,
-    ) -> Vec<u32> {
-        let Some(cls_bucket) = self.by_class.get(cls) else {
-            return Vec::new();
-        };
-        let Some(tag_bucket) = self.by_tag.get(tag_lower) else {
-            return Vec::new();
-        };
-        let cls_slice = self.slice_in_range(cls_bucket, lo, hi);
-        let tag_slice = self.slice_in_range(tag_bucket, lo, hi);
-        if cls_slice.is_empty() || tag_slice.is_empty() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        if cls_slice.len() <= tag_slice.len() {
-            for &nid in cls_slice {
-                if dom
-                    .get(nid)
-                    .and_then(|n| n.as_element())
-                    .is_some_and(|e| e.name.local.eq_ignore_ascii_case(tag_lower))
-                {
-                    out.push(nid.to_raw());
-                    if first_only {
-                        break;
-                    }
-                }
-            }
-        } else {
-            for &nid in tag_slice {
-                if dom
-                    .get(nid)
-                    .and_then(|n| n.as_element())
-                    .is_some_and(|e| elem_has_class_ascii(e, cls))
-                {
-                    out.push(nid.to_raw());
-                    if first_only {
-                        break;
-                    }
-                }
-            }
-        }
-        out
-    }
 }
 
 fn rightmost_descendant(dom: &Dom, mut id: NodeId) -> Option<NodeId> {
@@ -592,82 +372,81 @@ fn rightmost_descendant(dom: &Dom, mut id: NodeId) -> Option<NodeId> {
     Some(id)
 }
 
-#[inline]
-fn extract_id_attr(el: &ElementData) -> Option<&str> {
-    el.attrs
-        .iter()
-        .find(|a| a.name.local.eq_ignore_ascii_case("id"))
-        .map(|a| a.value.as_str())
-        .filter(|v| !v.is_empty())
-}
-
-fn extract_class_tokens(el: &ElementData) -> Vec<&str> {
-    let Some(raw) = el
-        .attrs
-        .iter()
-        .find(|a| a.name.local.eq_ignore_ascii_case("class"))
-        .map(|a| a.value.as_str())
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for tok in split_ascii_whitespace(raw) {
-        if !out.contains(&tok) {
-            out.push(tok);
-        }
-    }
-    out
-}
-
-#[inline]
-pub(super) fn elem_has_class_ascii(el: &ElementData, target: &str) -> bool {
-    el.attrs
-        .iter()
-        .find(|a| a.name.local.eq_ignore_ascii_case("class"))
-        .is_some_and(|a| split_ascii_whitespace(&a.value).any(|t| t == target))
-}
-
-fn extract_elem_slot(el: &ElementData) -> IndexedElemSlot {
-    IndexedElemSlot {
-        id_val: extract_id_attr(el).map(Box::from),
-        tag_lower: el.name.local.to_ascii_lowercase().into_boxed_str(),
-        classes: extract_class_tokens(el)
-            .into_iter()
-            .map(Box::from)
-            .collect(),
+/// What `el` is called in the buckets of names. Selectors and
+/// `getElementsByTagName` ask an HTML document for names in small letters, and
+/// so they never find an HTML element with a capital in its name.
+pub(super) fn tag_of(el: &ElementData) -> Option<Cow<'_, str>> {
+    let name: &str = &el.name.local;
+    if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+        Some(Cow::Borrowed(name))
+    } else if el.name.is_html() {
+        None
+    } else {
+        Some(Cow::Owned(name.to_ascii_lowercase()))
     }
 }
 
+#[inline]
+fn id_of(el: &ElementData) -> Option<&str> {
+    el.attribute("id").filter(|id| !id.is_empty())
+}
+
+fn classes_of(el: &ElementData) -> impl Iterator<Item = &str> {
+    split_ascii_whitespace(el.attribute("class").unwrap_or_default())
+}
+
+#[inline]
+pub(super) fn has_class(el: &ElementData, class: &str) -> bool {
+    classes_of(el).any(|own| own == class)
+}
+
+/// Returns how many entries had to move.
 fn insert_sorted(
     map: &mut FastMap<Box<str>, Vec<NodeId>>,
     key: &str,
     nid: NodeId,
     rank: u64,
     ranks: &[u64],
-) {
+) -> usize {
     let vec = if let Some(v) = map.get_mut(key) {
         v
     } else {
         map.entry(Box::from(key)).or_default()
     };
-    let pos = vec.partition_point(|&n| ranks.get(n.0).copied().unwrap_or(0) < rank);
+    let is_before = |n: &NodeId| ranks.get(n.index()).copied().unwrap_or(0) < rank;
+    // Most elements come after all others.
+    if vec.last().is_none_or(is_before) {
+        vec.push(nid);
+        return 0;
+    }
+    let pos = vec.partition_point(is_before);
+    // An element may have the same class twice.
     if vec.get(pos).copied() != Some(nid) {
         vec.insert(pos, nid);
     }
+    vec.len() - pos
 }
 
-fn remove_sorted(map: &mut FastMap<Box<str>, Vec<NodeId>>, key: &str, nid: NodeId, ranks: &[u64]) {
+/// Returns how many entries had to move.
+fn remove_sorted(
+    map: &mut FastMap<Box<str>, Vec<NodeId>>,
+    key: &str,
+    nid: NodeId,
+    ranks: &[u64],
+) -> usize {
     let Some(vec) = map.get_mut(key) else {
-        return;
+        return 0;
     };
-    let rank = ranks.get(nid.0).copied().unwrap_or(0);
-    let pos = vec.partition_point(|&n| ranks.get(n.0).copied().unwrap_or(0) < rank);
+    let rank = ranks.get(nid.index()).copied().unwrap_or(0);
+    let pos = vec.partition_point(|&n| ranks.get(n.index()).copied().unwrap_or(0) < rank);
     if vec.get(pos).copied() == Some(nid) {
         vec.remove(pos);
-    } else if let Some(idx) = vec.iter().position(|&n| n == nid) {
-        vec.remove(idx);
+    } else {
+        debug_assert!(!vec.contains(&nid), "{nid:?} is at another place");
     }
+    let moved = vec.len() - pos;
     if vec.is_empty() {
         map.remove(key);
     }
+    moved
 }

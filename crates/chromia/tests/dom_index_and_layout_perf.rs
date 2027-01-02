@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chromia::css_selectors::{matches_any, parse_selector_list};
 use chromia::dom::Dom;
 use chromia::dom::element::{DomElement, ScopeMode};
-use chromia::dom::node::{Attribute, NodeData, NodeId, QualName, ShadowRootMode};
+use chromia::dom::node::{Attribute, NodeData, NodeId, QualName, ShadowOptions, ShadowRootMode};
 use chromia::html_parser::parse_html;
 use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::state::{CachedRule, DomState};
@@ -491,7 +491,7 @@ fn shadow_template_secondary_document_isolation_and_invalid_selectors() {
             out.push(sub.getElementById('secret') === subEl);
             out.push(sub.querySelectorAll('.only-sub').length);
 
-            const bads = ['', '   ', '.123', '#', 'div..foo', 'div[unclosed', '> div', 'div >'];
+            const bads = ['', '   ', '.123', '#', 'div..foo', 'div]', '> div', 'div >'];
             let se = 0;
             for (const s of bads) {
                 try { document.querySelector(s); } catch (e) { if (e.name === 'SyntaxError') se++; }
@@ -566,7 +566,8 @@ fn dom_query_index_randomized_differential_fuzz_250_steps() {
     let frag_b = dom.create_document_fragment();
     let shadow_host = mk_el(&mut dom, "div", &[("id", "sh-host")]);
     dom.append_child(body, shadow_host);
-    let shadow_root = dom.create_shadow_root(shadow_host, ShadowRootMode::Open);
+    let shadow_root =
+        dom.create_shadow_root(shadow_host, ShadowRootMode::Open, ShadowOptions::default());
 
     let tags = ["div", "span", "p", "section", "li"];
     let ids = ["a", "b", "c", "dup", "x-1", ""];

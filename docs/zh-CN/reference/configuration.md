@@ -49,10 +49,30 @@ Chromia 支持通过环境变量调节导航预算、隐身身份、网络代理
 
 | 变量 | 默认值 | 作用 |
 |---|---|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096`（4 GB） | 单个 V8 Isolate 的堆上限（MiB）。512 MB 容器可适当调低以快速失败，大内存宿主机可按需调高。 |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024`（1 GB） | 初始堆保留空间（MiB），避免指纹密集型页面在首轮分配时频繁触发老生代压缩。 |
+| `CHROMIA_HEAP_MAX_MB` | `2048`（2 GB） | 单个页面的 V8 堆上限（MiB）。合适的值取决于部署环境：512 MB 的容器和 64 GB 的主机需要的值差别很大。 |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | 第一次完整垃圾回收之前的堆大小（MiB）。设得太低时，V8 会在脚本大量分配内存期间反复回收。 |
 
-两项均为**单 Isolate** 限制，因此容量为 N 的 `PagePool` 最多可能占用 N × 上限。无法解析或为 0 的值会打印警告并回退默认值；初始值大于上限时会自动截断至上限。
+页面达到上限时，它的脚本会被永久停止，当前调用返回错误，同一进程的其他页面不受影响。随后 Server 与 MCP 宿主会关闭该页面，在同一标签页重新导航即可继续。
+
+在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩：堆占用的内存减少约三分之一，而同一进程内所有页面和 Worker 的堆共享 4 GB。其中 1 GB 始终留空，因为 V8 无法拒绝这么大的单个对象：
+
+| 所有堆合计 | 行为 |
+|---|---|
+| 超过 2 GB | 页面执行完命令后立即回收垃圾，而不是等待两秒。 |
+| 超过 2.75 GB | 不再打开新页面。需要更多页面时请再启动一个进程。 |
+| 超过 3 GB | 占用高于平均值的页面会先回收全部垃圾；如果仍然不够，再停止它的脚本。 |
+
+如果单个进程需要更多内存，可以关闭指针压缩进行构建。此时与其他平台一样没有上述限制，默认值为两倍：
+
+```bash
+cargo build --release -p chromia_manager --no-default-features
+```
+
+这会关闭 Cargo 特性 `pointer-compression`；`chromia`、`chromia_manager` 和 `chromia_mcp` 默认启用它。
+
+V8 只能停止脚本，不能停止它自己的内置函数。因此，单次就填满数 GB 的调用（例如对超大文本执行 `JSON.parse`）可能越过上限；如果耗尽全部空间，整个进程会结束。运行不受信任的页面时，请调低 `CHROMIA_HEAP_MAX_MB`，或减少每个进程的会话数。
+
+无法解析或为 0 的值会打印警告并回退默认值；初始值大于上限时会自动截断至上限。
 
 ## V8 启动快照与性能
 
@@ -60,7 +80,7 @@ Chromia 支持通过环境变量调节导航预算、隐身身份、网络代理
 |---|---|---|
 | `CHROMIA_NO_SNAPSHOT` / `CHROMIA_USE_SNAPSHOT` | 默认**开启** | V8 158 启动快照**默认开启**（进程内 `OnceLock` + 原子落盘缓存）。设为 `CHROMIA_NO_SNAPSHOT=1`（`true`/`yes`）或 `CHROMIA_USE_SNAPSHOT=0`（`false`/`no`）可关闭快照回退冷启动。 |
 | `CHROMIA_NO_SNAPSHOT_CACHE` | 未设置 | 禁用磁盘快照缓存（强制每进程在内存中构建）。 |
-| `CHROMIA_SNAPSHOT_CACHE` | 系统临时目录 | 覆盖磁盘快照缓存目录。 |
+| `CHROMIA_SNAPSHOT_CACHE` | 系统临时目录下的 `chromia-<uid>` | 覆盖磁盘快照缓存目录。能写入该目录的人即可在进程内执行代码。 |
 
 > **嵌入提示**：从 `deno_core 0.408+`（当前为 `0.415` / V8 158）起，V8 Isolate 必须在已进入的 Tokio 运行时上下文中构造，否则延迟前台 GC 任务会触发 `std::process::abort()`。`chromia` 的同步构造函数在调用方缺少运行时会自动进入进程级兜底运行时，因此在普通 `fn main` 或 `#[test]` 中直接构造 `BrowserJsRuntime::new` 依然安全。
 
@@ -71,7 +91,7 @@ Chromia 支持通过环境变量调节导航预算、隐身身份、网络代理
 | `CHROMIA_DEBUG_NAV` | 输出详细导航日志：请求发送、预算/看门狗事件、挑战轮询、Cookie 增量重试与挑战检测日志。 |
 | `CHROMIA_FP_OUTDIR` | 导出采集到的指纹产物目录。 |
 | `CHROMIA_DUMP_POST_DIR` | 导出发出的 POST 请求体目录（用于请求载荷排查）。 |
-| 子系统细粒度开关：`CHROMIA_COOKIE_TRACE`、`CHROMIA_CHALLENGE_TRACE`、`CHROMIA_SECCPT_TRACE`、`CHROMIA_DEBUG_REDIRECTS`、`CHROMIA_DEBUG_CHILD_REALM`、`CHROMIA_VARIANCE_LOGS` | 分别追踪 Cookie、拦截挑战、sec-cpt、重定向、子 iframe 领域及跨次运行差异，仅供开发排查使用。 |
+| 子系统细粒度开关：`CHROMIA_CHALLENGE_TRACE`、`CHROMIA_SECCPT_TRACE`、`CHROMIA_DEBUG_REDIRECTS`、`CHROMIA_DEBUG_CHILD_REALM`、`CHROMIA_VARIANCE_LOGS` | 分别追踪拦截挑战、sec-cpt、重定向、子 iframe 领域及跨次运行差异，仅供开发排查使用。 |
 
 ### 耗时剖析标志
 

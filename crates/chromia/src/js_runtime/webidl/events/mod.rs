@@ -13,7 +13,7 @@
 //!   cycle-free private-map listener storage, DOM capture/target/bubble
 //!   dispatch, `AbortSignal` listener removal, and warm-reuse cleanup.
 
-mod dispatch;
+pub(crate) mod dispatch;
 mod subclasses;
 mod target;
 
@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub use dispatch::dispatch_event_on;
+pub(crate) use dispatch::fire;
 pub use target::reset_for_reuse;
 pub(crate) use target::{TargetKey, remove_listener_by_id};
 

@@ -5,8 +5,10 @@
 //! leaks: every callback uses GC-collectable `v8::Function::builder`.
 
 use super::super::spa_loader;
+use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
-use crate::js_runtime::webidl::{clone_encoding, events};
+use crate::js_runtime::webidl::navigation;
+use crate::js_runtime::webidl::{clone_encoding, events, window_env};
 use deno_core::v8;
 
 // ---------------------------------------------------------------------------
@@ -45,6 +47,9 @@ fn deliver_message_cb<'s>(
         return;
     };
     let ts = &mut v8::ContextScope::new(scope, target_ctx);
+    if window_env::is_closed(ts) {
+        return;
+    }
     let global = target_ctx.global(ts);
     let Some(me_ctor) = get_prop(ts, global, "MessageEvent")
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
@@ -71,22 +76,8 @@ fn deliver_message_cb<'s>(
 }
 
 fn read_window_origin(scope: &mut v8::PinScope, win: v8::Local<v8::Object>) -> String {
-    v8::tc_scope!(let tc, scope);
-    if let Some(loc_origin) = get_prop(tc, win, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "origin"))
-        .and_then(|v| to_rust_string(tc, v))
-        .filter(|s| !s.is_empty() && s != "null")
-    {
-        return loc_origin;
-    }
-    if let Some(win_origin) = get_prop(tc, win, "origin")
-        .and_then(|v| to_rust_string(tc, v))
-        .filter(|s| !s.is_empty())
-    {
-        return win_origin;
-    }
-    "null".to_string()
+    navigation::in_window(scope, win, navigation::origin)
+        .map_or_else(|| "null".to_string(), |origin| origin.ascii_serialization())
 }
 
 fn origin_matches_target(target_origin: &str, dest_origin: &str) -> bool {
@@ -164,9 +155,8 @@ fn post_message_route_cb<'s>(
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, task)
     {
-        scope.enqueue_microtask(task);
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, task);
     }
 }
 
@@ -291,11 +281,8 @@ fn extract_html_attr(attrs: &str, name: &str) -> Option<String> {
 }
 
 fn eval_snippet_in_child(cs: &mut v8::PinScope, code: &str) {
-    let Some(src) = v8_str(cs, code) else {
-        return;
-    };
     v8::tc_scope!(let tc, cs);
-    if let Some(script) = v8::Script::compile(tc, src, None) {
+    if let Some(script) = script_cache::compile(tc, code, None) {
         let _ = script.run(tc);
     }
 }

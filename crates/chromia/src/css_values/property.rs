@@ -1,3 +1,4 @@
+use crate::css_parser::lowercase;
 use crate::css_values::types::color::Color;
 use crate::css_values::types::custom::VarReference;
 use crate::css_values::types::display::*;
@@ -53,6 +54,7 @@ pub enum PropertyId {
     FontStyle,
     LineHeight,
     TextAlign,
+    TextTransform,
     WhiteSpace,
     Color,
     BackgroundColor,
@@ -66,7 +68,7 @@ pub enum PropertyId {
 
 impl PropertyId {
     pub fn from_name(name: &str) -> Self {
-        match name.to_ascii_lowercase().as_str() {
+        match &*lowercase(name) {
             "display" => Self::Display,
             "position" => Self::Position,
             "width" => Self::Width,
@@ -112,6 +114,7 @@ impl PropertyId {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "text-transform" => Self::TextTransform,
             "white-space" => Self::WhiteSpace,
             "color" => Self::Color,
             "background-color" => Self::BackgroundColor,
@@ -172,6 +175,7 @@ pub enum CssValue {
 
     // Text
     TextAlign(TextAlign),
+    TextTransform(TextTransform),
     WhiteSpace(WhiteSpace),
 
     // Line height

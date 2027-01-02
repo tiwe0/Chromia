@@ -6,46 +6,52 @@ Chromia's DOM lives inside the single `chromia` engine crate (`crates/chromia/sr
 
 Every subsystem — HTML parser, CSS selector matcher, layout engine, V8 native WebIDL bindings, Σ-Λ humanize actions, and visible text extraction — operates directly on this arena.
 
-## Module Layout (`0.2.1`)
+## Module Layout
 
 ```text
 crates/chromia/src/
 ├── dom/
-│   ├── mod.rs         # Public re-exports (Dom, Node, NodeData, NodeId, ElementData, DomElement, ScopeMode)
-│   ├── node.rs        # NodeId, QualName, Attribute, NodeData, ElementData, ShadowRootMode, Node
-│   ├── arena.rs       # Flat Vec<Option<Node>> arena, O(1) tree mutations, cycle guards, traversal
-│   └── element.rs     # DomElement implementing css_selectors::Element, hover & transient state cleanup
-├── dom_text.rs        # Native Rust visible text extractor (skips script/style/hidden/display:none)
-├── html_parser/       # html5ever TreeSink integration feeding Dom
-├── page_files.rs      # Native WebIDL File / FileList injection for <input type="file">
-└── page_frames*.rs    # Unified same-origin (v8::Context) & cross-origin (ChildIframe) iframe DOMs
+│   ├── node.rs, name.rs    # NodeId, Node, NodeData, ElementData, QualName, interned names
+│   ├── arena.rs            # The arena: creating, inserting, detaching nodes
+│   ├── walk.rs             # Walks through a tree, with or without shadow trees
+│   ├── hosts.rs            # Shadow roots and the content of <template>
+│   ├── copy.rs, script.rs  # cloneNode(); what a <script> holds and whether it has run
+│   ├── base.rs             # <base href>, absolute addresses
+│   ├── parse_xml.rs, namespaces.rs
+│   ├── serialize.rs, serialize_xml.rs
+│   └── element.rs          # DomElement for css_selectors, :hover and popover state
+├── view/                   # What a reader of the page sees: innerText, page text, offsetParent
+├── dom_text.rs             # Rough text without styles, to tell what kind of page a server sent
+└── html_parser/            # html5ever TreeSink that builds a Dom
 ```
+
+What a script does to the tree goes through `js_runtime/webidl/dom/node_mutations.rs` (`insert`, `remove`, `replace`, `replace_all`, `set_text`). Only there do custom elements, mutation observers, frames, scripts and the layout hear of a change, so a new DOM method must not call the functions of `Dom` itself.
 
 ## Arena Representation (`dom/node.rs` & `dom/arena.rs`)
 
-All nodes live in a flat `Vec<Option<Node>>` with slot recycling via `free_list: Vec<usize>`, indexed by lightweight `Copy` handles (`NodeId(usize)`):
+All nodes live in a flat `Vec<Option<Node>>` whose free places are used again. A `NodeId` is a `Copy` handle of four bytes, and so is an `Option<NodeId>`:
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NodeId(pub(crate) usize); // NodeId::DOCUMENT == NodeId(0); from_raw / to_raw for u32 FFI
+pub struct NodeId(NonZeroU32); // from_raw / to_raw for u32; NodeId::DOCUMENT is 0
 
 pub enum NodeData {
     Document,
-    DocumentType { name: String, public_id: String, system_id: String },
+    DocumentType { name: Box<str>, public_id: Box<str>, system_id: Box<str> },
     Element(ElementData),
     Text(String),
     Comment(String),
     ProcessingInstruction { target: String, data: String },
     DocumentFragment,
-    ShadowRoot { mode: ShadowRootMode, host: NodeId },
+    ShadowRoot { mode: ShadowRootMode, host: NodeId, options: ShadowOptions },
 }
 
 pub struct ElementData {
-    pub name: QualName,
+    pub name: QualName, // ns is None for HTML; names are interned
     pub attrs: Vec<Attribute>,
     pub shadow_root: Option<NodeId>,
     pub popover_open: bool,
     pub hovered: bool,
+    pub(crate) script_started: bool,
 }
 
 pub struct Node {
@@ -61,9 +67,9 @@ pub struct Node {
 
 ### Mutation & Traversal Safety Guarantees
 
-- **O(1) tree mutations**: `append_child`, `insert_before`, `detach`, and `remove` update doubly-linked sibling/parent pointers without `Rc<RefCell<...>>` overhead.
-- **Cycle prevention**: Every insertion checks `is_ancestor_or_self` (bounded by `ANCESTOR_LIMIT = 10_000`) and logs/skips invalid self-ancestor insertions rather than panicking across the V8 FFI boundary.
-- **Bounded walks**: Tree-walking helpers enforce `WALK_LIMIT = 2_000_000` with `visited` sets, gracefully returning partial results on pathological trees instead of aborting the process.
+- **O(1) tree mutations**: `append_child`, `insert_before` and `detach` update sibling and parent links without `Rc<RefCell<...>>`.
+- **No cycles**: every insertion checks whether the new child encloses its parent, across shadow trees and templates. A script gets a `HierarchyRequestError`; the arena itself logs and skips such an insertion.
+- **No recursion**: walks, copies, parsing and serialization keep their own stack, so the depth of a page never decides about a stack overflow. Walks end after `WALK_LIMIT = 2_000_000` nodes.
 
 ## Transient State Cleanup (`ElementData.hovered` & `popover_open`)
 
@@ -81,13 +87,15 @@ Live hover transitions go through `set_hovered_element(dom, prev_chain, prev, ne
 - `DomElement` (`dom/element.rs`) bridges `Dom` to [`css_selectors::Element`](css/selectors.md), supporting both document-root matching (`ScopeMode::DocumentRoot`) and element-scoped DOM queries (`ScopeMode::Element(NodeId)` for `Element.querySelector*`, `Element.matches`, and `Element.closest`).
 - Event dispatch implements capture, target, and bubble phases with `composed` boundary crossing and shadow-host retargeting.
 
-## Native Visible Text Extraction (`dom_text.rs`)
+## Text of a page (`view/`)
 
-`Page::text_content()` extracts clean visible text directly from the Rust arena without running JavaScript in V8:
+Every text that leaves the engine is written in one place: `innerText`, `Page::text_content()`, `text` fields of `Page::extract()` and the text of located elements. It is read in one walk over the tree, without JavaScript and without a layout:
 
-- Locates `<body>` (falling back to `NodeId::DOCUMENT`) with a hard `MAX_DOM_WALK_STEPS = 500_000` guard.
-- Skips non-visible subtrees: `<script>`, `<style>`, `<noscript>`, `<template>`, `<head>`, elements with the `hidden` attribute, and elements whose inline `style` attribute sets `display: none` (with or without `!important`).
-- Inserts clean line breaks around block-level tags (`p`, `div`, `h1`–`h6`, `li`, `tr`, `section`, `article`, `table`, `form`, etc.), separates table cells (`td`/`th`), and preserves `<pre>` whitespace verbatim.
+- `view/walk.rs` visits the nodes that show up on the page. It resolves the few properties that decide how text reads (`display`, `visibility`, `position`, `float`, `white-space`, `text-transform`) from an index that holds only the rules with one of them, built when somebody first asks for text (`DocumentRules::readers`).
+- `view/lines.rs` puts the text on lines as a browser does: white space collapses, blocks start on lines of their own, table cells are separated by tabs.
+- `innerText` follows the tree that scripts see. The text for agents follows the page: shadow roots stand in for the children of their hosts, and there are no spaces at the ends of lines and no more than one blank line in a row.
+
+Chrome's answers for 218 pieces of markup are in `tests/chrome/inner_text.json`, those for `offsetParent` in `tests/chrome/offset_parent.json`. `tests/like_chrome.rs` lists the known differences.
 
 ## Zero-JS Native WebIDL Surface, Forms & `FileList`, and `iframe`s
 

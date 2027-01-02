@@ -25,6 +25,8 @@ pub struct ResourceHints {
     pub script_preloads: Vec<(String, Option<String>)>,
     /// `<link rel="preload" as="style" href="...">` `(href, optional_nonce)` pairs.
     pub style_preloads: Vec<(String, Option<String>)>,
+    /// The `nonce` of each external stylesheet, in document order.
+    pub stylesheet_nonces: Vec<Option<String>>,
 }
 
 impl ResourceHints {
@@ -37,20 +39,29 @@ impl ResourceHints {
     }
 }
 
-/// Find all stylesheets in the DOM: `<style>` blocks and `<link rel="stylesheet">` tags.
-/// Returns entries in document order. Mirrors the `script_runner::find_scripts` pattern.
-pub fn find_stylesheets(dom: &Dom) -> Vec<StylesheetEntry> {
+/// Find all stylesheets of the document at `address`: `<style>` blocks and
+/// `<link rel="stylesheet">` tags. Returns entries in document order. Mirrors the
+/// `script_runner::find_scripts` pattern.
+pub fn find_stylesheets(dom: &Dom, address: &str) -> Vec<StylesheetEntry> {
     let mut entries = Vec::new();
-    collect_resources(dom, NodeId::DOCUMENT, &mut entries, None);
+    let absolute = dom.absolute_addresses(address);
+    collect_resources(dom, NodeId::DOCUMENT, &absolute, &mut entries, None);
     entries
 }
 
 /// Collect both stylesheets and `<link>` resource hints (`preconnect`,
 /// `modulepreload`, `preload` for `script`/`style`) in a single DOM traversal.
-pub fn collect_head_resources(dom: &Dom) -> (Vec<StylesheetEntry>, ResourceHints) {
+pub fn collect_head_resources(dom: &Dom, address: &str) -> (Vec<StylesheetEntry>, ResourceHints) {
     let mut entries = Vec::new();
     let mut hints = ResourceHints::default();
-    collect_resources(dom, NodeId::DOCUMENT, &mut entries, Some(&mut hints));
+    let absolute = dom.absolute_addresses(address);
+    collect_resources(
+        dom,
+        NodeId::DOCUMENT,
+        &absolute,
+        &mut entries,
+        Some(&mut hints),
+    );
     (entries, hints)
 }
 
@@ -64,6 +75,7 @@ fn attr_ci<'a>(attrs: &'a [crate::dom::node::Attribute], name: &str) -> Option<&
 fn collect_resources(
     dom: &Dom,
     node_id: NodeId,
+    absolute: &impl Fn(&str) -> String,
     entries: &mut Vec<StylesheetEntry>,
     mut hints: Option<&mut ResourceHints>,
 ) {
@@ -100,49 +112,52 @@ fn collect_resources(
                 if elem.name.local.eq_ignore_ascii_case("link")
                     && let Some(rel_raw) = attr_ci(&elem.attrs, "rel")
                     && let Some(href_raw) = attr_ci(&elem.attrs, "href")
+                    && !href_raw.trim().is_empty()
                 {
-                    let href = href_raw.trim();
-                    if !href.is_empty() {
-                        if rel_raw.to_ascii_lowercase().contains("stylesheet") {
-                            entries.push(StylesheetEntry::External(href_raw.to_string()));
+                    let href = absolute(href_raw);
+                    let is_stylesheet = rel_raw.to_ascii_lowercase().contains("stylesheet");
+                    if is_stylesheet {
+                        entries.push(StylesheetEntry::External(href.clone()));
+                    }
+                    if let Some(ref mut h) = hints {
+                        let nonce = attr_ci(&elem.attrs, "nonce")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        if is_stylesheet {
+                            h.stylesheet_nonces.push(nonce.clone());
                         }
-                        if let Some(ref mut h) = hints {
-                            let nonce = attr_ci(&elem.attrs, "nonce")
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string);
-                            let mut has_preconnect = false;
-                            let mut has_modulepreload = false;
-                            let mut has_preload = false;
-                            for tok in rel_raw.split_ascii_whitespace() {
-                                if tok.eq_ignore_ascii_case("preconnect") {
-                                    has_preconnect = true;
-                                } else if tok.eq_ignore_ascii_case("modulepreload") {
-                                    has_modulepreload = true;
-                                } else if tok.eq_ignore_ascii_case("preload") {
-                                    has_preload = true;
-                                }
+                        let mut has_preconnect = false;
+                        let mut has_modulepreload = false;
+                        let mut has_preload = false;
+                        for tok in rel_raw.split_ascii_whitespace() {
+                            if tok.eq_ignore_ascii_case("preconnect") {
+                                has_preconnect = true;
+                            } else if tok.eq_ignore_ascii_case("modulepreload") {
+                                has_modulepreload = true;
+                            } else if tok.eq_ignore_ascii_case("preload") {
+                                has_preload = true;
                             }
-                            if has_preconnect {
-                                h.preconnects.push(href.to_string());
-                            }
-                            if has_modulepreload {
-                                h.modulepreloads.push((href.to_string(), nonce.clone()));
-                            }
-                            if has_preload && let Some(as_raw) = attr_ci(&elem.attrs, "as") {
-                                let as_val = as_raw.trim();
-                                if as_val.eq_ignore_ascii_case("script") {
-                                    h.script_preloads.push((href.to_string(), nonce));
-                                } else if as_val.eq_ignore_ascii_case("style") {
-                                    h.style_preloads.push((href.to_string(), nonce));
-                                }
+                        }
+                        if has_preconnect {
+                            h.preconnects.push(href.clone());
+                        }
+                        if has_modulepreload {
+                            h.modulepreloads.push((href.clone(), nonce.clone()));
+                        }
+                        if has_preload && let Some(as_raw) = attr_ci(&elem.attrs, "as") {
+                            let as_val = as_raw.trim();
+                            if as_val.eq_ignore_ascii_case("script") {
+                                h.script_preloads.push((href, nonce));
+                            } else if as_val.eq_ignore_ascii_case("style") {
+                                h.style_preloads.push((href, nonce));
                             }
                         }
                     }
                 }
             }
             if !skip_children {
-                collect_resources(dom, child_id, entries, hints.as_deref_mut());
+                collect_resources(dom, child_id, absolute, entries, hints.as_deref_mut());
             }
         }
     }
@@ -461,12 +476,14 @@ impl StreamingPreloadController {
 mod tests {
     use super::*;
 
+    const ADDRESS: &str = "https://a.example/deep/link";
+
     #[test]
     fn finds_inline_style() {
         let dom = crate::html_parser::parse_html(
             "<html><head><style>.a { color: red; }</style></head><body></body></html>",
         );
-        let entries = find_stylesheets(&dom);
+        let entries = find_stylesheets(&dom, ADDRESS);
         assert_eq!(entries.len(), 1);
         assert!(matches!(&entries[0], StylesheetEntry::Inline(css) if css.contains("color: red")));
     }
@@ -476,25 +493,32 @@ mod tests {
         let dom = crate::html_parser::parse_html(
             r#"<html><head><link rel="stylesheet" href="/style.css"></head><body></body></html>"#,
         );
-        let entries = find_stylesheets(&dom);
+        let entries = find_stylesheets(&dom, ADDRESS);
         assert_eq!(entries.len(), 1);
-        assert!(matches!(&entries[0], StylesheetEntry::External(href) if href == "/style.css"));
+        assert!(
+            matches!(&entries[0], StylesheetEntry::External(href) if href == "https://a.example/style.css")
+        );
     }
 
     #[test]
     fn finds_both_in_order() {
         let dom = crate::html_parser::parse_html(
             r#"<html><head>
+                <base href="//cdn.example/app/">
                 <link rel="stylesheet" href="/a.css">
                 <style>.b { color: blue; }</style>
-                <link rel="stylesheet" href="/c.css">
+                <link rel="stylesheet" href="c.css">
             </head><body></body></html>"#,
         );
-        let entries = find_stylesheets(&dom);
+        let entries = find_stylesheets(&dom, ADDRESS);
         assert_eq!(entries.len(), 3);
-        assert!(matches!(&entries[0], StylesheetEntry::External(h) if h == "/a.css"));
+        assert!(
+            matches!(&entries[0], StylesheetEntry::External(h) if h == "https://cdn.example/a.css")
+        );
         assert!(matches!(&entries[1], StylesheetEntry::Inline(_)));
-        assert!(matches!(&entries[2], StylesheetEntry::External(h) if h == "/c.css"));
+        assert!(
+            matches!(&entries[2], StylesheetEntry::External(h) if h == "https://cdn.example/app/c.css")
+        );
     }
 
     #[test]
@@ -502,7 +526,7 @@ mod tests {
         let dom = crate::html_parser::parse_html(
             r#"<html><head><link rel="icon" href="/favicon.ico"></head><body></body></html>"#,
         );
-        let entries = find_stylesheets(&dom);
+        let entries = find_stylesheets(&dom, ADDRESS);
         assert!(entries.is_empty());
     }
 
@@ -532,23 +556,21 @@ mod tests {
                 <template><link rel="modulepreload" href="/inert.mjs"></template>
             </head><body></body></html>"#,
         );
-        let (styles, hints) = collect_head_resources(&dom);
+        let (styles, hints) = collect_head_resources(&dom, ADDRESS);
+        let at = |path| format!("https://a.example{path}");
         assert_eq!(styles.len(), 1);
         assert_eq!(
             hints.preconnects,
-            vec!["https://api.example.com", "https://cdn.example.com"]
+            vec!["https://api.example.com/", "https://cdn.example.com/"]
         );
         assert_eq!(
             hints.modulepreloads,
-            vec![("/chunks/a.mjs".to_string(), Some("n1".to_string()))]
+            vec![(at("/chunks/a.mjs"), Some("n1".to_string()))]
         );
         assert_eq!(
             hints.script_preloads,
-            vec![("/bundles/main.js".to_string(), Some("n2".to_string()))]
+            vec![(at("/bundles/main.js"), Some("n2".to_string()))]
         );
-        assert_eq!(
-            hints.style_preloads,
-            vec![("/styles/theme.css".to_string(), None)]
-        );
+        assert_eq!(hints.style_preloads, vec![(at("/styles/theme.css"), None)]);
     }
 }

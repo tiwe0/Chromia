@@ -69,7 +69,7 @@ fn is_css_wide_kw(val: &str) -> bool {
 
 /// Split a shorthand value on top-level ASCII whitespace (preserving
 /// parentheses like `calc(10px + 5px)` and `rgb(1, 2, 3)` as single tokens).
-fn split_top_level_ws(raw: &str) -> Vec<&str> {
+pub(super) fn split_top_level_ws(raw: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     let mut paren = 0u32;

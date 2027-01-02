@@ -1,0 +1,23 @@
+{
+  "xhr": "DOMException SyntaxError: Failed to execute 'open' on 'XMLHttpRequest': Invalid URL",
+  "websocket": "DOMException SyntaxError: Failed to construct 'WebSocket': The URL 'http://[' is invalid.",
+  "websocket relative": "returned \"ws://HOST/ws\"",
+  "websocket hash": "DOMException SyntaxError: Failed to construct 'WebSocket': The URL contains a fragment identifier ('x'). Fragment identifiers are not allowed in WebSocket URLs.",
+  "eventsource": "DOMException SyntaxError: Failed to construct 'EventSource': Cannot open an EventSource to 'http://['. The URL is invalid.",
+  "fetch": "TypeError TypeError: Failed to execute 'fetch' on 'Window': Failed to parse URL from http://[",
+  "fetch credentials": "TypeError TypeError: Failed to execute 'fetch' on 'Window': Request cannot be constructed from a URL that includes credentials: http://u:p@a/",
+  "Request": "TypeError TypeError: Failed to construct 'Request': Failed to parse URL from http://[",
+  "Request credentials": "TypeError TypeError: Failed to construct 'Request': Request cannot be constructed from a URL that includes credentials: http://u:p@a/",
+  "redirect": "TypeError TypeError: Failed to execute 'redirect' on 'Response': Failed to parse URL from http://[",
+  "Worker": "DOMException SyntaxError: Failed to construct 'Worker': 'http://[' is not a valid URL.",
+  "SharedWorker": "DOMException SyntaxError: Failed to construct 'SharedWorker': 'http://[' is not a valid URL.",
+  "sendBeacon": "TypeError TypeError: Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.",
+  "sendBeacon data": "TypeError TypeError: Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).",
+  "serviceWorker": "TypeError TypeError: Failed to register a ServiceWorker: The URL protocol of the script ('http://[/') is not supported.",
+  "caches": "TypeError TypeError: Failed to execute 'match' on 'Cache': Failed to parse URL from http://[",
+  "caches.add": "TypeError TypeError: Failed to execute 'add' on 'Cache': Failed to parse URL from http://[",
+  "import": "TypeError TypeError: Failed to resolve module specifier 'http://['",
+  "cookieStore": "TypeError TypeError: Failed to execute 'get' on 'CookieStore': URL must match the document URL",
+  "navigation": "DOMException SyntaxError: Invalid URL 'http://[/'.",
+  "registerProtocolHandler": "DOMException SyntaxError: Failed to execute 'registerProtocolHandler' on 'Navigator': The custom handler URL created by removing '%s' and prepending 'http://127.0.0.1:60241/' is invalid."
+}

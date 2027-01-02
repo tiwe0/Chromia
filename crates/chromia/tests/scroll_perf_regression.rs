@@ -521,8 +521,8 @@ fn x_scale_spurious_invalidation_zero_rebuilds_and_fast_structural_rebuilds() {
     assert_eq!(collapse["hCollapsed"].as_f64().unwrap(), 0.0);
     assert!(collapse["hRestored"].as_f64().unwrap() > 100.0);
 
-    // Inline fallback duplicates, CSS `/* ... */` comments, and clearing an
-    // empty `style=""` attribute via `cssText = ""` must all behave accurately.
+    // Inline fallback duplicates, CSS `/* ... */` comments, and `cssText = ""`,
+    // which leaves an empty `style` attribute, must all behave accurately.
     let inline_edges: Value = serde_json::from_str(
         &rt.execute_script(
             "JSON.stringify((() => {\
@@ -551,7 +551,7 @@ fn x_scale_spurious_invalidation_zero_rebuilds_and_fast_structural_rebuilds() {
     assert_eq!(inline_edges["hHidden"].as_f64().unwrap(), 0.0);
     assert!(inline_edges["hShown"].as_f64().unwrap() > 100.0);
     assert_eq!(inline_edges["hadEmpty"], true);
-    assert_eq!(inline_edges["stillHasAfterClear"], false);
+    assert_eq!(inline_edges["stillHasAfterClear"], true);
 
     // 10x genuine structural DOM appends + full gBCR rebuilds on 3,300+ nodes & 6,500+ rules.
     let rebuild_started = Instant::now();

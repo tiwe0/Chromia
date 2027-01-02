@@ -7,7 +7,6 @@
 //! error, timeout, or caller cancellation.
 
 use std::future::Future;
-use std::time::Duration;
 
 use tokio::sync::oneshot;
 
@@ -55,7 +54,7 @@ async fn finish_frame_op<T>(
     match outcome {
         FrameSelect::Shutdown => {
             page.cancel_all_frame_terminations();
-            page.clear_pending_frame_eval_promise();
+            page.clear_pending_eval_promise();
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
             }
@@ -64,7 +63,7 @@ async fn finish_frame_op<T>(
         }
         FrameSelect::CallerClosed => {
             page.cancel_all_frame_terminations();
-            page.clear_pending_frame_eval_promise();
+            page.clear_pending_eval_promise();
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
             }
@@ -123,11 +122,7 @@ pub(super) async fn handle_frame_cmd(
                 return false;
             };
             let was_term = prepare_frame_op(page, ctx).await;
-            let eval_timeout = timeout.unwrap_or(if await_promise {
-                crate::DEFAULT_EVAL_TIMEOUT
-            } else {
-                Duration::ZERO
-            });
+            let eval_timeout = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
             let outcome = race_frame_op(
                 page.frame_evaluate(&target, &js, await_promise, eval_timeout),
                 ctx.shutdown,

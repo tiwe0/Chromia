@@ -51,6 +51,15 @@ fn eval_json(page: &mut Page, expr: &str) -> Value {
     serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON '{raw}': {e}"))
 }
 
+/// Like [`eval_json`] for a script that returns a promise.
+async fn eval_json_later(page: &mut Page, expr: &str) -> Value {
+    let raw = page
+        .evaluate_with_options(expr, true, std::time::Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("evaluate failed: {e}"));
+    serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON '{raw}': {e}"))
+}
+
 fn assert_pending_nav(page: &mut Page, expected_url: &str, expected_kind: &str) {
     let nav = page
         .event_loop()
@@ -313,9 +322,13 @@ async fn storage_event_inheritance_init_validation_and_dispatch() {
 #[tokio::test]
 async fn history_native_stack_cloning_url_sync_and_warm_reset() {
     let mut page = page_at("https://spa.example/home").await;
-    let v = eval_json(
+    let v = eval_json_later(
         &mut page,
-        r#"(() => {
+        r#"(async () => {
+            const moved = (move) => new Promise((done) => {
+                addEventListener('popstate', done, { once: true });
+                move();
+            });
             let ctorErr = '';
             try { new History(); } catch (e) { ctorErr = e.message; }
             let brandErr = '';
@@ -335,25 +348,25 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
             };
 
             // Popping back to initial entry 0 must restore the original '/home' URL.
-            history.back();
+            await moved(() => history.back());
             const backToInitial = {
                 state: history.state,
                 pathname: location.pathname,
                 href: location.href,
             };
-            history.forward();
+            await moved(() => history.forward());
 
             let crossOriginErr = '';
             try { history.pushState({}, '', 'https://evil.other/phish'); } catch (e) { crossOriginErr = e.name; }
 
             history.pushState({ page: 2 }, '', '/step-2');
-            history.back();
+            await moved(() => history.back());
             const afterBack = { page: history.state.page, pathname: location.pathname };
 
-            history.forward();
+            await moved(() => history.forward());
             const afterForward = { page: history.state.page, pathname: location.pathname };
 
-            history.go(-1);
+            await moved(() => history.go(-1));
             history.replaceState({ page: 10 }, '', '/replaced');
             const afterReplace = { len: history.length, page: history.state.page, pathname: location.pathname };
 
@@ -388,7 +401,8 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
                 srAfterBogus,
             });
         })()"#,
-    );
+    )
+    .await;
 
     assert_eq!(v["isInstance"], true);
     assert_eq!(v["tag"], "[object History]");
@@ -543,15 +557,10 @@ async fn location_unforgeable_chrome_layout_parsing_and_nav_signal() {
             .is_none()
     );
 
-    // Special scheme must NOT join against https base
-    let ab = eval_json(
-        &mut page,
-        "location.href = 'about:blank'; JSON.stringify({ href: location.href, protocol: location.protocol, origin: location.origin, host: location.host })",
-    );
-    assert_eq!(ab["href"], "about:blank");
-    assert_eq!(ab["protocol"], "about:");
-    assert_eq!(ab["origin"], "null");
-    assert_eq!(ab["host"], "");
+    // The address stays until the other document is there, here and below.
+    let here = "https://shop.example:8443/dir/page?a=1#section-2";
+    let href = page.evaluate("location.href = 'about:blank'; location.href");
+    assert_eq!(href.unwrap(), here);
     assert_pending_nav(&mut page, "about:blank", "assign");
 
     // assign / replace / reload raise Rust OpState pending_navigation
@@ -562,7 +571,7 @@ async fn location_unforgeable_chrome_layout_parsing_and_nav_signal() {
         .unwrap();
     assert_pending_nav(&mut page, "https://next.example/p2", "replace");
     page.evaluate("location.reload()").unwrap();
-    assert_pending_nav(&mut page, "https://next.example/p2", "reload");
+    assert_pending_nav(&mut page, here, "reload");
 
     // Verify NavSignal was raised directly in OpState
     assert!(page.event_loop().runtime_mut().nav_pending());
@@ -660,57 +669,51 @@ async fn cyclic_history_and_storage_event_gc_reclamation() {
 
 #[tokio::test]
 async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
-    let mut page = page_at("http://alpha.example:8080/one?k=1#h1").await;
-    let v = eval_json(
+    let start = "http://alpha.example:8080/one?k=1#h1";
+    let mut page = page_at(start).await;
+    for (script, goes_to) in [
+        (
+            "location.pathname = 'two/three'",
+            "http://alpha.example:8080/two/three?k=1#h1",
+        ),
+        (
+            "location.search = 'x=42'",
+            "http://alpha.example:8080/one?x=42#h1",
+        ),
+        (
+            "location.port = '9090'",
+            "http://alpha.example:9090/one?k=1#h1",
+        ),
+        (
+            "location.hostname = 'beta.example'",
+            "http://beta.example:8080/one?k=1#h1",
+        ),
+        (
+            "location.host = 'beta.example:1'",
+            "http://beta.example:1/one?k=1#h1",
+        ),
+        (
+            "location.protocol = 'https:'",
+            "https://alpha.example:8080/one?k=1#h1",
+        ),
+        (
+            "window.location = 'https://gamma.example/final'",
+            "https://gamma.example/final",
+        ),
+    ] {
+        let href = page.evaluate(&format!("{script}; location.href")).unwrap();
+        assert_eq!(href, start, "{script}");
+        assert_pending_nav(&mut page, goes_to, "assign");
+    }
+
+    // Zero __bo_ / __pendingNavigation internal own property leaks on window
+    let leaked = eval_json(
         &mut page,
-        r#"(() => {
-            location.pathname = 'two/three';
-            const afterPath = location.href;
-            location.search = 'x=42';
-            const afterSearch = location.href;
-            location.port = '9090';
-            const afterPort = location.href;
-            location.hostname = 'beta.example';
-            const afterHost = location.href;
-            location.protocol = 'https:';
-            const afterProto = location.href;
-            window.location = 'https://gamma.example/final';
-            const afterWinLoc = { href: location.href };
-
-            // Zero __bo_ / __pendingNavigation internal own property leaks on window
-            const leakedOwn = Object.getOwnPropertyNames(window).filter(
-                (k) => k.startsWith('__bo_location') || k.startsWith('__bo_history') || k.startsWith('__bo_local_storage') || k.startsWith('__bo_session_storage') || k.startsWith('__bo_se_') || k === '__pendingNavigation'
-            );
-
-            return JSON.stringify({
-                afterPath,
-                afterSearch,
-                afterPort,
-                afterHost,
-                afterProto,
-                afterWinLoc,
-                leakedOwn,
-            });
-        })()"#,
+        r#"JSON.stringify(Object.getOwnPropertyNames(window).filter(
+            (k) => k.startsWith('__bo_') || k === '__pendingNavigation'
+        ))"#,
     );
-
-    assert_eq!(v["afterPath"], "http://alpha.example:8080/two/three?k=1#h1");
-    assert_eq!(
-        v["afterSearch"],
-        "http://alpha.example:8080/two/three?x=42#h1"
-    );
-    assert_eq!(
-        v["afterPort"],
-        "http://alpha.example:9090/two/three?x=42#h1"
-    );
-    assert_eq!(v["afterHost"], "http://beta.example:9090/two/three?x=42#h1");
-    assert_eq!(
-        v["afterProto"],
-        "https://beta.example:9090/two/three?x=42#h1"
-    );
-    assert_eq!(v["afterWinLoc"]["href"], "https://gamma.example/final");
-    assert_pending_nav(&mut page, "https://gamma.example/final", "assign");
-    assert_eq!(v["leakedOwn"], serde_json::json!([]));
+    assert_eq!(leaked, serde_json::json!([]));
 
     // Verify full Page::reset_for_reuse resets native History + Location cleanly
     // AND subsequent pushState + back() restores the reused page's initial URL.
@@ -725,27 +728,31 @@ async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
     );
     let after_page_reset = eval_json(
         &mut page,
-        r#"(() => {
-            const resetSnap = {
-                histLen: history.length,
-                histState: history.state,
-                scrollRest: history.scrollRestoration,
-                locHref: location.href,
-            };
-            location.href = 'https://reused.example/start';
-            history.pushState({ step: 1 }, '', '/pushed');
-            history.back();
-            return JSON.stringify({
-                ...resetSnap,
-                reusedBackPath: location.pathname,
-            });
-        })()"#,
+        r#"JSON.stringify({
+            histLen: history.length,
+            histState: history.state,
+            scrollRest: history.scrollRestoration,
+            locHref: location.href,
+        })"#,
     );
     assert_eq!(after_page_reset["histLen"], 1);
     assert_eq!(after_page_reset["histState"], Value::Null);
     assert_eq!(after_page_reset["scrollRest"], "auto");
     assert_eq!(after_page_reset["locHref"], "about:blank");
-    assert_eq!(after_page_reset["reusedBackPath"], "/start");
+
+    page.reload_html("<p>reused</p>", "https://reused.example/start");
+    let back = page
+        .evaluate_with_options(
+            r#"new Promise((done) => {
+                addEventListener('popstate', () => done(location.pathname));
+                history.pushState({ step: 1 }, '', '/pushed');
+                history.back();
+            })"#,
+            true,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(back.unwrap(), "/start");
 
     // Verify `create_child_realm` gets realm-distinct native History/Location/
     // Storage/StorageEvent WITHOUT leaking `globalThis.__pendingNavigation`.

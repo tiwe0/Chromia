@@ -13,8 +13,7 @@ use base64::Engine as _;
 use deno_core::{JsRuntime, OpState, v8};
 
 use super::key::{IdbKey, KeyPath};
-use crate::js_runtime::state::DomState;
-use crate::tab_context::{TabContextBinding, normalize_origin};
+use crate::js_runtime::webidl::storage::shared_storage;
 
 /// Maximum databases per isolate.
 pub(crate) const MAX_DATABASES: usize = 256;
@@ -284,20 +283,7 @@ impl IdbState {
 }
 
 fn shared_idb_handle_from_op_state(op_state: &OpState) -> Option<Arc<Mutex<IdbState>>> {
-    let binding = op_state.try_borrow::<TabContextBinding>()?;
-    let origin = op_state
-        .try_borrow::<DomState>()
-        .and_then(|d| d.base_url.as_ref().map(|u| normalize_origin(u.as_str())))
-        .or_else(|| {
-            binding
-                .context
-                .get_inbox(&binding.tab_id)
-                .map(|i| i.origin())
-        })
-        .unwrap_or_else(|| "null".to_string());
-    if origin.is_empty() || origin == "null" {
-        return None;
-    }
+    let (binding, _, origin) = shared_storage(op_state)?;
     Some(binding.context.indexed_db_for_origin(&origin))
 }
 

@@ -434,7 +434,9 @@ fn style_remove_property<'s>(
         StyleDeclKind::Inline { node_id } => {
             let mut decls = read_inline_decls(scope, node_id);
             let old = decls.remove_property(&prop);
-            write_inline_decls(scope, node_id, &decls);
+            if !old.is_empty() {
+                write_inline_decls(scope, node_id, &decls);
+            }
             old
         }
         StyleDeclKind::Rule(rc) => {

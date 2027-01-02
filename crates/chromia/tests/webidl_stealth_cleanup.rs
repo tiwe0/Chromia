@@ -23,7 +23,6 @@ use chromia::js_runtime::extensions::layout_ext::layout_extension;
 use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use chromia::js_runtime::native_fns::{create_child_realm, tag_native_function};
 use chromia::js_runtime::state::DomState;
@@ -39,7 +38,6 @@ fn make_runtime(profile: Option<StealthProfile>, is_worker: bool, is_secure: boo
             console_extension::init(),
             crypto_extension::init(),
             dom_extension::init(),
-            timer_extension::init(),
             stealth_extension::init(),
             fetch_extension::init(),
             canvas_extension::init(),
@@ -54,7 +52,6 @@ fn make_runtime(profile: Option<StealthProfile>, is_worker: bool, is_secure: boo
     let dom_state = DomState::new(Dom::new())
         .with_base_url(url::Url::parse("https://example.test/app").unwrap());
     rt.op_state().borrow_mut().put(dom_state);
-    rt.op_state().borrow_mut().put(TimerState::new());
     rt.op_state().borrow_mut().put(PerfState::new());
     rt.op_state().borrow_mut().put(NavSignal::new());
     rt.op_state()
@@ -317,7 +314,8 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
     let removed = {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::stealth_cleanup::reset_page_globals(scope)
+        webidl::stealth_cleanup::restore_page_handlers(scope);
+        webidl::stealth_cleanup::remove_page_globals(scope)
     };
     let res = eval_json(
         &mut rt,
@@ -344,7 +342,7 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
         webidl::stealth_cleanup::run_cleanup(scope, false);
-        webidl::stealth_cleanup::reset_page_globals(scope)
+        webidl::stealth_cleanup::remove_page_globals(scope)
     };
     let after_second = eval_json(
         &mut rt,
@@ -385,7 +383,8 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
         );
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        total_removed += webidl::stealth_cleanup::reset_page_globals(scope);
+        total_removed += webidl::stealth_cleanup::remove_page_globals(scope);
+        webidl::stealth_cleanup::restore_page_handlers(scope);
     }
     let handlers_cleared = eval_json(
         &mut rt,

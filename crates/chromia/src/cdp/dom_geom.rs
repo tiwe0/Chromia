@@ -19,11 +19,12 @@ use crate::dom::node::{NodeData, NodeId};
 use crate::host::HostError;
 use crate::js_runtime::webidl::builder::{get_prop, set_private, to_rust_string};
 use crate::js_runtime::webidl::dom::arena_ops::{
-    is_connected, list_attrs, node_name, node_type, query_selector_in_root, with_dom,
+    attrs_of, is_connected, node_type, query_selector_in_root, with_dom,
 };
 use crate::js_runtime::webidl::dom::element_layout::{
     compute_element_rect_and_offsets, with_computed_layout_for_node,
 };
+use crate::js_runtime::webidl::dom::names::node_name;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::window_env::get_scroll_xy;
 use crate::layout::LayoutEngine;
@@ -81,7 +82,16 @@ pub(crate) fn resolve_raw_node_id(
     Ok(raw)
 }
 
+/// Names and values of the attributes of `raw` in turn, as CDP lists them.
+fn flat_attributes(dom: &Dom, raw: u32) -> Vec<String> {
+    attrs_of(dom, raw)
+        .iter()
+        .flat_map(|attr| [attr.name.qualified().into_owned(), attr.value.clone()])
+        .collect()
+}
+
 fn describe_node_recursive(
+    scope: &v8::PinScope,
     dom: &Dom,
     nid: NodeId,
     url: &str,
@@ -98,15 +108,10 @@ fn describe_node_recursive(
     let raw = nid.to_raw();
     let cdp_id = raw_to_cdp_id(raw);
     let ntype = i64::from(node_type(dom, raw));
-    let nname = node_name(dom, raw);
+    let nname = node_name(scope, raw)?;
 
     let (local_name, node_value, attributes, frame_id) = match &node.data {
         NodeData::Element(el) => {
-            let mut flat = Vec::with_capacity(el.attrs.len() * 2);
-            for (k, _, v) in list_attrs(dom, raw) {
-                flat.push(k);
-                flat.push(v);
-            }
             let fid = if el.name.local.eq_ignore_ascii_case("iframe") {
                 Some(make_frame_id(None, raw))
             } else if node.parent == Some(NodeId::DOCUMENT) {
@@ -114,7 +119,13 @@ fn describe_node_recursive(
             } else {
                 None
             };
-            (el.name.local.clone(), String::new(), Some(flat), fid)
+            let attributes = flat_attributes(dom, raw);
+            (
+                el.name.local.to_string(),
+                String::new(),
+                Some(attributes),
+                fid,
+            )
         }
         NodeData::Text(t) | NodeData::Comment(t) => (String::new(), t.clone(), None, None),
         NodeData::ProcessingInstruction { data, .. } => (String::new(), data.clone(), None, None),
@@ -122,39 +133,37 @@ fn describe_node_recursive(
         _ => (String::new(), String::new(), None, None),
     };
 
-    let raw_children = dom.children(nid);
-    let mut normal_children = Vec::new();
-    let mut shadow_roots = Vec::new();
-    for cid in raw_children {
-        if let Some(cnode) = dom.get(cid)
-            && matches!(cnode.data, NodeData::ShadowRoot { .. })
-        {
-            if pierce && depth_rem != 0 {
-                let next_d = if depth_rem < 0 { -1 } else { depth_rem - 1 };
-                if let Some(sr) = describe_node_recursive(dom, cid, url, next_d, pierce, budget) {
-                    shadow_roots.push(sr);
-                }
-            }
-        } else {
-            normal_children.push(cid);
-        }
-    }
+    // A client always hears that there is a shadow root or the content of a
+    // template. Only `pierce` goes on into a shadow root, which counts as on the
+    // level of its host.
+    let inside_d = if pierce { depth_rem } else { 0 };
+    let shadow_root = dom
+        .shadow_root_of(nid)
+        .and_then(|root| describe_node_recursive(scope, dom, root, url, inside_d, pierce, budget));
+    let shadow_root_type = match &node.data {
+        NodeData::ShadowRoot { mode, .. } => Some(mode.as_str().to_string()),
+        _ => None,
+    };
+    let template_content = dom
+        .template_content(nid)
+        .and_then(|content| describe_node_recursive(scope, dom, content, url, 0, pierce, budget))
+        .map(Box::new);
 
+    let children_ids = dom.children(nid);
     let child_node_count = match &node.data {
         NodeData::Document
         | NodeData::Element(_)
         | NodeData::DocumentFragment
-        | NodeData::ShadowRoot { .. } => Some(normal_children.len() as i64),
+        | NodeData::ShadowRoot { .. } => Some(children_ids.len() as i64),
         _ => None,
     };
 
-    let children = if depth_rem != 0 && !normal_children.is_empty() {
+    let children = if depth_rem != 0 && child_node_count.is_some() {
         let next_d = if depth_rem < 0 { -1 } else { depth_rem - 1 };
-        let mut out = Vec::with_capacity(normal_children.len());
-        for cid in normal_children {
-            if let Some(desc) = describe_node_recursive(dom, cid, url, next_d, pierce, budget) {
-                out.push(desc);
-            }
+        let mut out = Vec::with_capacity(children_ids.len());
+        for cid in children_ids {
+            let child = describe_node_recursive(scope, dom, cid, url, next_d, pierce, budget);
+            out.extend(child);
         }
         Some(out)
     } else {
@@ -181,7 +190,9 @@ fn describe_node_recursive(
         base_url,
         frame_id,
         content_document: None,
-        shadow_roots: (!shadow_roots.is_empty()).then_some(shadow_roots),
+        shadow_roots: shadow_root.map(|root| vec![root]),
+        shadow_root_type,
+        template_content,
     })
 }
 
@@ -191,7 +202,7 @@ pub fn get_document(
     depth: Option<i64>,
     pierce: bool,
 ) -> Result<NodeDesc, HostError> {
-    let url = page.url().to_string();
+    let url = page.url();
     let eff_depth = match depth {
         Some(d) if d < 0 => -1,
         Some(d) => d.min(MAX_DESCRIBE_DEPTH as i64),
@@ -202,7 +213,8 @@ pub fn get_document(
         .with_scope(|scope| {
             with_dom(scope, |dom| {
                 let mut budget = MAX_DESCRIBE_NODES;
-                describe_node_recursive(dom, NodeId::DOCUMENT, &url, eff_depth, pierce, &mut budget)
+                let page = NodeId::DOCUMENT;
+                describe_node_recursive(scope, dom, page, &url, eff_depth, pierce, &mut budget)
             })
             .flatten()
         })
@@ -218,7 +230,7 @@ pub fn describe_node(
     depth: Option<i64>,
     pierce: bool,
 ) -> Result<NodeDesc, HostError> {
-    let url = page.url().to_string();
+    let url = page.url();
     let eff_depth = match depth {
         Some(d) if d < 0 => -1,
         Some(d) => d.min(MAX_DESCRIBE_DEPTH as i64),
@@ -229,6 +241,7 @@ pub fn describe_node(
         with_dom(scope, |dom| {
             let mut budget = MAX_DESCRIBE_NODES;
             describe_node_recursive(
+                scope,
                 dom,
                 NodeId::from_raw(raw),
                 &url,
@@ -275,11 +288,9 @@ pub fn request_node(page: &mut Page, object_id: &str) -> Result<i64, HostError> 
 pub fn query_selector(page: &mut Page, node_id: i64, selector: &str) -> Result<i64, HostError> {
     page.event_loop.runtime_mut().with_scope(|scope| {
         let raw_root = resolve_raw_node_id(scope, Some(node_id), None, None)?;
-        let found = with_dom(scope, |dom| {
-            query_selector_in_root(dom, raw_root, selector, true)
-        })
-        .ok_or_else(|| HostError::Engine("DOM unavailable".into()))?
-        .map_err(HostError::InvalidConfig)?;
+        let found = query_selector_in_root(scope, raw_root, selector, true)
+            .ok_or_else(|| HostError::Engine("DOM unavailable".into()))?
+            .map_err(HostError::InvalidConfig)?;
         Ok(found.first().copied().map(raw_to_cdp_id).unwrap_or(0))
     })
 }
@@ -292,11 +303,9 @@ pub fn query_selector_all(
 ) -> Result<Vec<i64>, HostError> {
     page.event_loop.runtime_mut().with_scope(|scope| {
         let raw_root = resolve_raw_node_id(scope, Some(node_id), None, None)?;
-        let found = with_dom(scope, |dom| {
-            query_selector_in_root(dom, raw_root, selector, false)
-        })
-        .ok_or_else(|| HostError::Engine("DOM unavailable".into()))?
-        .map_err(HostError::InvalidConfig)?;
+        let found = query_selector_in_root(scope, raw_root, selector, false)
+            .ok_or_else(|| HostError::Engine("DOM unavailable".into()))?
+            .map_err(HostError::InvalidConfig)?;
         Ok(found.into_iter().map(raw_to_cdp_id).collect())
     })
 }
@@ -332,16 +341,7 @@ pub fn get_outer_html(
 pub fn get_attributes(page: &mut Page, node_id: i64) -> Result<Vec<String>, HostError> {
     page.event_loop.runtime_mut().with_scope(|scope| {
         let raw = resolve_raw_node_id(scope, Some(node_id), None, None)?;
-        let attrs = with_dom(scope, |dom| {
-            let mut flat = Vec::new();
-            for (k, _, v) in list_attrs(dom, raw) {
-                flat.push(k);
-                flat.push(v);
-            }
-            flat
-        })
-        .unwrap_or_default();
-        Ok(attrs)
+        Ok(with_dom(scope, |dom| flat_attributes(dom, raw)).unwrap_or_default())
     })
 }
 

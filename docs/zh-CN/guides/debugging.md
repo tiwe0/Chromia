@@ -37,7 +37,6 @@ cargo run --release -p chromia_manager --features debug -- --bind 127.0.0.1:8787
 | `CHROMIA_DEBUG_NAV=1` | 请求发送、预算/看门狗事件、挑战轮询与 Cookie 增量重试、挑战检测日志 |
 | `CHROMIA_DEBUG_REDIRECTS=1` | 逐跳 HTTP 重定向解析 |
 | `CHROMIA_DEBUG_CHILD_REALM=1` | 同源/子 `<iframe>` 领域执行诊断 |
-| `CHROMIA_COOKIE_TRACE=1` | Cookie Jar 读写追踪 |
 | `CHROMIA_CHALLENGE_TRACE=1` / `CHROMIA_SECCPT_TRACE=1` | 拦截挑战与 Akamai `sec-cpt` PoW 追踪 |
 | `CHROMIA_BUILD_PROFILE=1` / `CHROMIA_WARM_PROFILE=1` / `CHROMIA_EVENT_LOOP_PROFILE=1` | 分阶段墙钟耗时剖析 |
 

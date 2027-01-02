@@ -7,7 +7,7 @@
 
 use deno_core::v8;
 
-use super::constants::{WEBGL1_CONSTANTS, WEBGL2_EXTRA_CONSTANTS, install_timeout_ignored};
+use super::constants::{WEBGL1_CONSTANTS, WEBGL2_EXTRA_CONSTANTS};
 use super::ops_buffers::{
     gl_active_texture, gl_bind_buffer, gl_bind_framebuffer, gl_bind_renderbuffer, gl_bind_texture,
     gl_buffer_data, gl_create_buffer, gl_create_framebuffer, gl_create_renderbuffer,
@@ -222,6 +222,10 @@ fn add_webgl2_extra_surface<'s, 'p, 'i>(
     mut b: InterfaceBuilder<'s, 'p, 'i>,
 ) -> InterfaceBuilder<'s, 'p, 'i> {
     for &(name, val) in WEBGL2_EXTRA_CONSTANTS {
+        // The only negative constant. Chrome lists it before the last one.
+        if name == "MAX_CLIENT_WAIT_TIMEOUT_WEBGL" {
+            b = b.constant_i32("TIMEOUT_IGNORED", -1);
+        }
         b = b.constant_u32(name, val);
     }
 
@@ -324,5 +328,4 @@ pub(super) fn install_contexts(scope: &mut v8::PinScope) {
     let b2 = InterfaceBuilder::illegal_constructor(scope, InterfaceId::WebGl2RenderingContext);
     let b2 = add_webgl1_surface(b2);
     add_webgl2_extra_surface(b2).finish();
-    install_timeout_ignored(scope);
 }

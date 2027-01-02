@@ -9,17 +9,14 @@
 
 use std::time::{Duration, Instant};
 
-use deno_core::v8;
-
 use crate::page::Page;
 use crate::page_frames::{FrameError, FrameTarget, ResolvedFrame};
 use crate::page_interact::{
-    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, MAX_INTERACT_TIMEOUT_MS,
-    MAX_TYPE_TEXT_LEN, MouseButton, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
-    WaitForOptions, WaitForResult,
+    ClickOptions, ClickResult, MAX_INTERACT_TIMEOUT_MS, MAX_TYPE_TEXT_LEN, MouseButton,
+    ScrollOptions, ScrollResult, TypeOptions, TypeResult, WaitForOptions, WaitForResult,
 };
 use crate::page_spa::V8ActionGuard;
-use crate::stealth::humanize::actions::{self, ActionError};
+use crate::stealth::humanize::actions;
 
 const CHAR_BY_CHAR_LIMIT: usize = 512;
 const BULK_TYPE_CHUNK_CHARS: usize = 1_024;
@@ -74,36 +71,6 @@ fn chunk_str_by_chars(s: &str, max_chars: usize) -> Vec<&str> {
     out
 }
 
-fn check_selector_in_scope(scope: &mut v8::PinScope, selector: &str) -> Result<bool, FrameError> {
-    match actions::query_selector(scope, selector) {
-        Ok(_) => Ok(true),
-        Err(ActionError::NotFound(_)) => Ok(false),
-        Err(e) => Err(FrameError::from(e)),
-    }
-}
-
-fn check_function_in_scope(scope: &mut v8::PinScope, expr: &str) -> bool {
-    let Ok(expr_json) = serde_json::to_string(expr) else {
-        return false;
-    };
-    let js = format!(
-        "(function(src){{try{{const v=(0,eval)('('+src+')');return Boolean(typeof v==='function'?v():v)?'1':'0';}}catch(_){{try{{return Boolean((0,eval)(src))?'1':'0';}}catch(_2){{return '0';}}}}}})({expr_json});"
-    );
-    let Some(src) = v8::String::new(scope, &js) else {
-        return false;
-    };
-    v8::tc_scope!(let tc, scope);
-    let Some(script) = v8::Script::compile(tc, src, None) else {
-        return false;
-    };
-    let Some(val) = script.run(tc) else {
-        return false;
-    };
-    val.to_string(tc)
-        .map(|s| s.to_rust_string_lossy(tc).trim() == "1")
-        .unwrap_or(false)
-}
-
 impl Page {
     pub(crate) fn pause_frame_ambient_humanize(&mut self, resolved: &ResolvedFrame) {
         let _ = self.with_frame_scope(resolved, crate::stealth::humanize::pause_ambient_cycle);
@@ -137,45 +104,9 @@ impl Page {
         selector: &str,
         timeout: Option<Duration>,
     ) -> Result<(), FrameError> {
-        let Some(budget) = timeout else {
-            return Ok(());
-        };
-        let t0 = Instant::now();
-        let mut guard = (!budget.is_zero())
-            .then(|| V8ActionGuard::new(self.frame_isolate_handle(resolved), budget));
-        loop {
-            if self.with_frame_scope(resolved, |s| check_selector_in_scope(s, selector))?? {
-                let _ = guard.take().is_some_and(V8ActionGuard::finish);
-                self.cancel_frame_terminate(resolved);
-                return Ok(());
-            }
-            let rem = budget.saturating_sub(t0.elapsed());
-            if rem.is_zero() || guard.as_ref().is_some_and(V8ActionGuard::was_fired) {
-                let _ = guard.take().is_some_and(V8ActionGuard::finish);
-                self.cancel_frame_terminate(resolved);
-                if self.with_frame_scope(resolved, |s| check_selector_in_scope(s, selector))?? {
-                    return Ok(());
-                }
-                return Err(FrameError::ElementNotFound(format!(
-                    "element not found for selector '{selector}' in frame within {}ms",
-                    budget.as_millis()
-                )));
-            }
-            let tick_t0 = Instant::now();
-            self.pump_frame_event_loop(resolved, Duration::from_millis(50).min(rem))
-                .await;
-            let elapsed = tick_t0.elapsed();
-            let rem_after = budget.saturating_sub(t0.elapsed());
-            if elapsed < Duration::from_millis(20) && !rem_after.is_zero() {
-                tokio::time::sleep(
-                    Duration::from_millis(20)
-                        .saturating_sub(elapsed)
-                        .min(rem_after),
-                )
-                .await;
-            } else {
-                tokio::task::yield_now().await;
-            }
+        match timeout {
+            Some(limit) => self.wait_for_element(Some(resolved), selector, limit).await,
+            None => Ok(()),
         }
     }
 
@@ -490,140 +421,7 @@ impl Page {
         target: &FrameTarget,
         opts: &WaitForOptions,
     ) -> Result<WaitForResult, FrameError> {
-        let selector = match opts.selector.as_deref() {
-            Some(s) => Some(validate_selector(s)?.to_string()),
-            None => None,
-        };
-        let function = match opts.function.as_deref() {
-            Some(f) if f.trim().is_empty() => {
-                return Err(FrameError::InvalidOptions(
-                    "function must be non-empty".to_string(),
-                ));
-            }
-            Some(f) => Some(f.to_string()),
-            None => None,
-        };
-        if let Some(0) = opts.network_idle_ms {
-            return Err(FrameError::InvalidOptions(
-                "network_idle_ms must be greater than 0".to_string(),
-            ));
-        }
-        if selector.is_none() && function.is_none() && opts.network_idle_ms.is_none() {
-            return Err(FrameError::InvalidOptions(
-                "at least one of selector, function, or network_idle_ms must be set".to_string(),
-            ));
-        }
-        let budget = validate_timeout_ms(opts.timeout_ms)?
-            .unwrap_or_else(|| Duration::from_millis(DEFAULT_WAIT_FOR_TIMEOUT_MS));
-
-        let resolved = self.resolve_frame_async(target).await?;
-        let started = Instant::now();
-        let max_inflight = opts.network_idle_max_inflight.unwrap_or(0);
-        let mut guard = (!budget.is_zero())
-            .then(|| V8ActionGuard::new(self.frame_isolate_handle(&resolved), budget));
-        let mut idle_since: Option<Instant> = None;
-
-        let check_all = |page: &mut Page,
-                         idle_since: &Option<Instant>|
-         -> Result<(bool, bool, bool), FrameError> {
-            let sel_ok = match selector.as_deref() {
-                Some(sel) => {
-                    page.with_frame_scope(&resolved, |s| check_selector_in_scope(s, sel))??
-                }
-                None => true,
-            };
-            let fn_ok = match function.as_deref() {
-                Some(expr) => {
-                    page.with_frame_scope(&resolved, |s| check_function_in_scope(s, expr))?
-                }
-                None => true,
-            };
-            let net_ok = match opts.network_idle_ms {
-                Some(ms) => idle_since.is_some_and(|s| s.elapsed() >= Duration::from_millis(ms)),
-                None => true,
-            };
-            Ok((sel_ok, fn_ok, net_ok))
-        };
-
-        let outcome = loop {
-            let active_res = crate::js_runtime::extensions::fetch_ext::active_resource_count();
-            let active_short =
-                crate::js_runtime::extensions::fetch_ext::active_short_lived_fetch_count(
-                    crate::js_runtime::extensions::fetch_ext::LONG_POLL_EXEMPT_AGE,
-                );
-            let active_js = self.frame_pending_scripts(&resolved);
-            if active_res == 0 && active_js == 0 && active_short <= max_inflight {
-                idle_since.get_or_insert_with(Instant::now);
-            } else {
-                idle_since = None;
-            }
-
-            let (sel_ok, fn_ok, net_ok) = check_all(self, &idle_since)?;
-            if sel_ok && fn_ok && net_ok {
-                break Ok(());
-            }
-
-            let rem = budget.saturating_sub(started.elapsed());
-            if rem.is_zero() || guard.as_ref().is_some_and(V8ActionGuard::was_fired) {
-                let _ = guard.take().is_some_and(V8ActionGuard::finish);
-                self.cancel_frame_terminate(&resolved);
-
-                let (fsel, ffn, fnet) = check_all(self, &idle_since)?;
-                if fsel && ffn && fnet {
-                    break Ok(());
-                }
-                let mut missing = Vec::new();
-                if !fsel && let Some(s) = &selector {
-                    missing.push(format!("selector '{s}'"));
-                }
-                if !ffn {
-                    missing.push("function".to_string());
-                }
-                if !fnet && let Some(ms) = opts.network_idle_ms {
-                    missing.push(format!("network_idle({ms}ms)"));
-                }
-                break Err(FrameError::WaitTimeout(format!(
-                    "frame wait_for timed out after {}ms: {}",
-                    budget.as_millis(),
-                    missing.join(", ")
-                )));
-            }
-
-            let tick_t0 = Instant::now();
-            self.pump_frame_event_loop(&resolved, Duration::from_millis(50).min(rem))
-                .await;
-            let tick_elapsed = tick_t0.elapsed();
-            let rem_after = budget.saturating_sub(started.elapsed());
-            if tick_elapsed < Duration::from_millis(20) && !rem_after.is_zero() {
-                tokio::time::sleep(
-                    Duration::from_millis(20)
-                        .saturating_sub(tick_elapsed)
-                        .min(rem_after),
-                )
-                .await;
-            } else {
-                tokio::task::yield_now().await;
-            }
-        };
-
-        let _ = guard.take().is_some_and(V8ActionGuard::finish);
-        self.cancel_frame_terminate(&resolved);
-        outcome?;
-
-        let mut matched_parts = Vec::new();
-        if let Some(s) = selector {
-            matched_parts.push(format!("selector '{s}'"));
-        }
-        if function.is_some() {
-            matched_parts.push("function".to_string());
-        }
-        if let Some(ms) = opts.network_idle_ms {
-            matched_parts.push(format!("network_idle({ms}ms)"));
-        }
-        Ok(WaitForResult {
-            matched: true,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-            reason: matched_parts.join(" + "),
-        })
+        let frame = self.resolve_frame_async(target).await?;
+        self.wait_for_conditions(Some(&frame), opts).await
     }
 }

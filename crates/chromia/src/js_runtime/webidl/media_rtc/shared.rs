@@ -66,8 +66,8 @@ pub(super) fn read_is_secure_context(scope: &v8::PinScope) -> bool {
 /// Returns `true` when the current isolate is a Worker realm (where Window-only
 /// `InterfaceId::Document` is not registered).
 pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::Document).is_none()
-        && WebIdlStore::get_template(scope, InterfaceId::RtcPeerConnection).is_none()
+    !WebIdlStore::is_registered(scope, InterfaceId::Document)
+        && !WebIdlStore::is_registered(scope, InterfaceId::RtcPeerConnection)
 }
 
 /// Read an IDL `EventHandler` from `v8::Private` on `this` (`null` when unset).

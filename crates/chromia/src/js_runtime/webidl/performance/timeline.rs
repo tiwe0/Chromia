@@ -9,13 +9,14 @@ use super::entries::{
 use super::nav_metrics::{ensure_nav_metrics, protocol_for_url};
 use super::perf_object::{
     MarkRecord, MeasureRecord, PerformanceState, clear_js_perf_resource_entries, load_detail,
-    now_for_perf, read_document_ready_state, read_location_href_and_origin,
+    now_for_perf, read_document_ready_state,
 };
 use super::{coarsen_ms, is_worker_isolate, system_unix_ms};
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
     get_opt_f64, get_prop, throw_type_error, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{JsRuntime, v8};
 
@@ -147,7 +148,7 @@ fn build_nav_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     perf_obj: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let (href, _) = read_location_href_and_origin(scope);
+    let href = navigation::current_href(scope);
     let m = ensure_nav_metrics(scope, perf_obj);
     let rs = read_document_ready_state(scope);
     let is_complete = rs.as_deref() != Some("loading") && rs.as_deref() != Some("interactive");
@@ -337,7 +338,10 @@ fn collect_resource_entries<'s>(
             .unwrap_or((false, 250, false, 0));
 
     let mut entries = Vec::new();
-    let (_, origin) = read_location_href_and_origin(scope);
+    let origin = match navigation::origin(scope) {
+        origin if origin.is_tuple() => origin.ascii_serialization(),
+        _ => "https://example.com".to_string(),
+    };
     let base = 0.1_f64;
     let mut offset = 10.0_f64;
 

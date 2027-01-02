@@ -348,7 +348,6 @@ fn pseudo_element_never_matches_elements() {
         "::file-selector-button",
         "button::before",
         "div > span::after",
-        "div::before > span",
     ] {
         let sels = parse_selector_list(raw).unwrap();
         assert!(!matches_selector(&div, &sels[0]), "div matched `{raw}`");
@@ -383,8 +382,8 @@ fn selector_has_pseudo_element_anywhere() {
     for raw in [
         "::-webkit-datetime-edit",
         "button::before",
+        "button:before",
         "div > span::after",
-        "div::before > span",
     ] {
         let sels = parse_selector_list(raw).unwrap();
         assert!(selector_has_pseudo_element(&sels[0]), "missed `{raw}`");
@@ -494,20 +493,10 @@ fn matches_pseudo_selector_resolution() {
         "::after"
     ));
 
-    // Pseudo-elements in ancestor compounds or chained pseudo-elements must not match.
-    let bad_ancestor = parse_selector_list("div::before > button::after").unwrap();
-    assert!(!matches_pseudo_selector(&btn, &bad_ancestor[0], "::after"));
-
-    let bad_non_subject = parse_selector_list("div::before > button").unwrap();
-    assert!(!matches_pseudo_selector(
-        &btn,
-        &bad_non_subject[0],
-        "::before"
-    ));
-
-    let bad_chained = parse_selector_list("button::before::after").unwrap();
-    assert!(!matches_pseudo_selector(&btn, &bad_chained[0], "::before"));
-    assert!(!matches_pseudo_selector(&btn, &bad_chained[0], "::after"));
+    // A pseudo-element of a pseudo-element is another one.
+    let chained = parse_selector_list("button::before::marker").unwrap();
+    assert!(!matches_pseudo_selector(&btn, &chained[0], "::before"));
+    assert!(!matches_pseudo_selector(&btn, &chained[0], "::marker"));
 }
 
 #[test]

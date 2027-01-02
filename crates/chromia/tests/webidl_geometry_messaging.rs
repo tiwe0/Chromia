@@ -6,7 +6,7 @@ use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl::{self, store::WebIdlStore};
 use chromia::stealth::StealthProfile;
-use deno_core::{JsRuntime, RuntimeOptions, v8};
+use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, v8};
 use std::time::Duration;
 
 fn new_wave2_runtime(is_worker: bool) -> JsRuntime {
@@ -334,7 +334,7 @@ async fn message_channel_bare_runtime_entanglement_queue_and_close() {
             const noOwnProps = Object.getOwnPropertyNames(ch).length === 0
                 && Object.getOwnPropertyNames(ch.port1).length === 0;
 
-            const log = [];
+            const log = globalThis.log = [];
             ch.port1.postMessage('first');
             ch.port1.postMessage('second');
             const preStartCount = log.length;
@@ -360,7 +360,7 @@ async fn message_channel_bare_runtime_entanglement_queue_and_close() {
 
             // HTML §9.5.3: setting onmessage = null still enables/flushes the port queue!
             const ch2 = new MessageChannel();
-            const nullLog = [];
+            const nullLog = globalThis.nullLog = [];
             ch2.port2.addEventListener('message', (e) => nullLog.push(e.data));
             ch2.port1.postMessage('flushed-by-null');
             ch2.port2.onmessage = null;
@@ -376,11 +376,9 @@ async fn message_channel_bare_runtime_entanglement_queue_and_close() {
                 noOwnProps,
                 preStartCount,
                 afterAelCount,
-                log,
                 errGetterOk,
                 objHandlerOk,
                 numClearsOk,
-                nullLog,
                 postZeroArgErr,
             };
         })())"#,
@@ -392,15 +390,21 @@ async fn message_channel_bare_runtime_entanglement_queue_and_close() {
     assert_eq!(v["noOwnProps"], true);
     assert_eq!(v["preStartCount"], 0);
     assert_eq!(v["afterAelCount"], 0);
-    assert_eq!(
-        v["log"],
-        serde_json::json!(["on:first", "ael:first", "on:second", "ael:second"])
-    );
     assert_eq!(v["errGetterOk"], true);
     assert_eq!(v["objHandlerOk"], true);
     assert_eq!(v["numClearsOk"], true);
-    assert_eq!(v["nullLog"], serde_json::json!(["flushed-by-null"]));
     assert_eq!(v["postZeroArgErr"], true);
+
+    // Each message is a task.
+    rt.run_event_loop(PollEventLoopOptions::default())
+        .await
+        .unwrap();
+    let log = eval_v8(&mut rt, "JSON.stringify(log)");
+    assert_eq!(log, r#"["on:first","ael:first","on:second","ael:second"]"#);
+    assert_eq!(
+        eval_v8(&mut rt, "JSON.stringify(nullLog)"),
+        r#"["flushed-by-null"]"#
+    );
 }
 
 #[tokio::test]

@@ -298,6 +298,9 @@ components:
 
     NavigateRequest:
       type: object
+      description: >
+        The answer comes when the page is quiet, which waits five seconds for a request and eight for everything.
+        With `wait_for_selector`, `wait_for_function` or `wait_for_network_idle_ms` it comes when these are met.
       required: [url]
       properties:
         url: { type: string, format: uri }
@@ -307,6 +310,8 @@ components:
         wait_for_function: { type: [string, "null"] }
         wait_for_network_idle_ms: { type: [integer, "null"], minimum: 1, maximum: 30000 }
         network_idle_max_inflight: { type: [integer, "null"], minimum: 0 }
+        include_html: { type: boolean, default: true, description: "Whether `html` of the response holds the page." }
+        include_text: { type: boolean, default: true, description: "Whether `text` of the response holds the text of the page." }
 
     NavigateResponse:
       type: object
@@ -314,8 +319,8 @@ components:
       properties:
         url: { type: string }
         title: { type: string }
-        html: { type: string }
-        text: { type: string }
+        html: { type: string, description: "Empty if `include_html` was `false`." }
+        text: { type: string, description: "Empty if `include_text` was `false`." }
         verdict: { type: string, enum: [pass, thin-shell, render-incomplete, edge-block, sensor-fail, challenge-incomplete] }
         is_challenge: { type: boolean }
 

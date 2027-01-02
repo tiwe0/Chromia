@@ -218,13 +218,13 @@ async fn svg_animated_string_geometry_text_and_svgsvg_methods() {
         r##"(async () => {
             const parser = new DOMParser();
             const svgDoc = parser.parseFromString(
-                `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" class="root-svg">
+                `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100" class="root-svg">
                     <rect id="r1" x="10" y="20" width="50" height="30"/>
                     <circle id="c1" cx="50" cy="50" r="10"/>
                     <line id="l1" x1="0" y1="0" x2="3" y2="4"/>
                     <text id="t1" x="5" y="20" font-size="16">Hello</text>
                     <a id="a1" xlink:href="#sec" target="_blank" rel="noopener external"/>
-                    <image id="img1" href="pic.png" crossOrigin="anonymous"/>
+                    <image id="img1" href="pic.png" crossorigin="anonymous"/>
                     <style id="st1" media="screen">.x{}</style>
                     <view id="v1"/>
                 </svg>`,
@@ -356,12 +356,10 @@ async fn dom_parser_xml_serializer_mathml_pi_child_realm_and_gc() {
             // 3. Invalid MIME & malformed XML (unclosed, multi-root, root CDATA) & non-Node serializer rejection
             try { parser.parseFromString('<x/>', 'text/plain'); return 'bad_mime_ok'; }
             catch (e) { if (!(e instanceof TypeError)) return 'bad_mime_err'; }
-            const badDoc = parser.parseFromString('<root><unclosed></root>', 'text/xml');
-            if (badDoc.documentElement.localName !== 'parsererror') return 'malformed_no_err';
-            const multiRoot = parser.parseFromString('<a/><b/>', 'application/xml');
-            if (multiRoot.documentElement.localName !== 'parsererror') return 'multi_root_no_err';
-            const rootCdata = parser.parseFromString('<![CDATA[x]]><a/>', 'application/xml');
-            if (rootCdata.documentElement.localName !== 'parsererror') return 'root_cdata_no_err';
+            for (const source of ['<root><unclosed></root>', '<a/><b/>', '<![CDATA[x]]><a/>']) {
+                const badDoc = parser.parseFromString(source, 'text/xml');
+                if (!badDoc.querySelector('parsererror')) return 'no_err:' + source;
+            }
             try { ser.serializeToString({}); return 'bad_ser_ok'; }
             catch (e) { if (!(e instanceof TypeError)) return 'bad_ser_err'; }
 

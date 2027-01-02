@@ -8,7 +8,6 @@
 
 mod dom_read;
 mod engine;
-mod text;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -401,7 +400,6 @@ impl Page {
             return res;
         }
 
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
         let guard = V8ActionGuard::new(
             self.event_loop.runtime_mut().isolate_handle(),

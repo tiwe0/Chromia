@@ -96,7 +96,7 @@ fn deliver_now(scope: &mut v8::PinScope, port: v8::Local<v8::Object>, data: v8::
     let Some(ev_obj) = me_ctor.new_instance(scope, &[ev_type.into(), init.into()]) else {
         return;
     };
-    let _ = events::dispatch_event_on(scope, port, ev_obj);
+    events::fire(scope, port, ev_obj);
 }
 
 fn deliver_port_message_cb<'s>(
@@ -128,18 +128,13 @@ fn schedule_port_delivery(
     data: v8::Local<v8::Value>,
 ) {
     let payload = v8::Array::new_with_elements(scope, &[port.into(), data]);
-    let Some(cb) = v8::Function::builder(deliver_port_message_cb)
+    if let Some(cb) = v8::Function::builder(deliver_port_message_cb)
         .length(0)
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-    else {
-        return;
-    };
-
-    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
-        // Fallback only for bare V8 isolate unit tests without native timers.
-        deliver_now(scope, port, data);
+    {
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb);
     }
 }
 
@@ -181,17 +176,6 @@ fn enable_and_flush_port(scope: &mut v8::PinScope, port: v8::Local<v8::Object>) 
 // ============================================================================
 // MessagePort callbacks
 // ============================================================================
-
-fn message_port_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'MessagePort': Illegal constructor",
-    );
-}
 
 fn mp_post_message<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -387,7 +371,7 @@ fn mc_get_port2<'s>(
 /// Install `MessagePort` and `MessageChannel` (`[Exposed=(Window,Worker)]`)
 /// into the current context.
 pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {
-    InterfaceBuilder::new(scope, InterfaceId::MessagePort, message_port_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::MessagePort)
         .inherit(InterfaceId::EventTarget)
         .method("postMessage", mp_post_message, 1)
         .method("start", mp_start, 0)

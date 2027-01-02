@@ -15,12 +15,13 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{get_attr, get_attr_ns, list_attrs, with_dom};
-use super::attr::{attach_attr, clone_attr_state, detach_attr, new_owned_attr};
-use super::element_attrs::{
-    remove_attribute_internal, remove_attribute_ns_internal, set_attribute_internal,
-    set_attribute_ns_internal,
+use super::arena_ops::{attrs_of, has_attr, list_attr_names, with_dom, with_dom_mut};
+use super::attr::{
+    AttrState, attach_attr, clone_attr_state, detach_attr, new_owned_attr, read_attr_value,
 };
+use super::element_attrs::{change_attribute, parse_nullable_ns};
+use super::names::attribute_meant;
+use crate::dom::{Attribute, ElementData, NodeId, QualName};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
@@ -36,10 +37,10 @@ struct NamedNodeMapState {
     node_id: u32,
 }
 
-fn attr_cache_key(ns: Option<&str>, local_name: &str) -> String {
-    match ns {
-        Some(uri) => format!("{uri}\0{local_name}"),
-        None => local_name.to_ascii_lowercase(),
+fn attr_cache_key(name: &QualName) -> String {
+    match &name.ns {
+        Some(uri) => format!("{uri}\0{}", name.local),
+        None => name.local.to_string(),
     }
 }
 
@@ -103,48 +104,36 @@ pub(crate) fn get_or_create_named_node_map<'s>(
     Some(nnm)
 }
 
-/// Resolve or create the `[SameObject]` `Attr` wrapper for an existing
-/// attribute `(ns, local_name)` on `el` (`node_id`). Returns `None` if absent.
-pub(crate) fn get_or_create_attr_for_element<'s>(
+/// Resolve or create the `[SameObject]` `Attr` wrapper for the attribute of
+/// `el` (`node_id`) that `find` picks.
+pub(crate) fn find_attr_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     el: v8::Local<'s, v8::Object>,
     node_id: u32,
-    ns: Option<&str>,
-    local_name: &str,
+    find: impl FnOnce(&ElementData) -> Option<&Attribute>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let found = with_dom(scope, |dom| match ns {
-        Some(uri) => get_attr_ns(dom, node_id, Some(uri), local_name)
-            .map(|v| (local_name.to_string(), Some(uri.to_string()), v)),
-        None => {
-            let attrs = list_attrs(dom, node_id);
-            attrs
-                .into_iter()
-                .find(|(n, _, _)| n.eq_ignore_ascii_case(local_name))
-        }
+    let Attribute { name, value } = with_dom(scope, |dom| {
+        find(dom.get(NodeId::from_raw(node_id))?.as_element()?).cloned()
     })
     .flatten()?;
-
-    let (actual_local, actual_ns, value) = found;
     let nnm = get_or_create_named_node_map(scope, el, node_id)?;
     let cache = nnm_attr_cache(scope, nnm);
-    let key_str = attr_cache_key(actual_ns.as_deref(), &actual_local);
-    let k = v8_str(scope, &key_str)?;
+    let k = v8_str(scope, &attr_cache_key(&name))?;
     if let Some(cached) = cache.get(scope, k.into())
         && let Ok(obj) = v8::Local::<v8::Object>::try_from(cached)
     {
         return Some(obj);
     }
-    let attr = new_owned_attr(scope, el, node_id, actual_local, actual_ns, None, value)?;
+    let attr = new_owned_attr(scope, el, node_id, name, value)?;
     let _ = cache.set(scope, k.into(), attr.into());
     Some(attr)
 }
 
-/// Detach and evict any cached `Attr` wrapper on `el` for `(ns, local_name)`.
+/// Detach and evict any cached `Attr` wrapper on `el` for the attribute `name`.
 pub(crate) fn evict_cached_attr(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
-    ns: Option<&str>,
-    local_name: &str,
+    name: &QualName,
     old_value: &str,
 ) {
     let Some(nnm_val) = get_private(scope, el, PRIV_EL_ATTRIBUTES) else {
@@ -154,8 +143,7 @@ pub(crate) fn evict_cached_attr(
         return;
     };
     let cache = nnm_attr_cache(scope, nnm);
-    let key_str = attr_cache_key(ns, local_name);
-    let Some(k) = v8_str(scope, &key_str) else {
+    let Some(k) = v8_str(scope, &attr_cache_key(name)) else {
         return;
     };
     if let Some(cached) = cache.get(scope, k.into()) {
@@ -185,16 +173,12 @@ pub(crate) fn set_attr_node_on_element<'s>(
     let Ok(attr_obj) = v8::Local::<v8::Object>::try_from(attr_val) else {
         return None;
     };
-    let (owner_id, local_name, ns, val) = {
-        let st = rc.borrow();
-        (
-            st.owner_node_id,
-            st.local_name.clone(),
-            st.namespace.clone(),
-            st.detached_value.clone(),
-        )
-    };
-    if let Some(existing_owner) = owner_id {
+    let AttrState {
+        owner_node_id,
+        name,
+        detached_value,
+    } = rc.borrow().clone();
+    if let Some(existing_owner) = owner_node_id {
         if existing_owner == node_id {
             return Some(attr_obj.into());
         }
@@ -207,28 +191,28 @@ pub(crate) fn set_attr_node_on_element<'s>(
     }
 
     // Snapshot & detach any existing Attr being replaced on `el`.
-    let replaced = get_or_create_attr_for_element(scope, el, node_id, ns.as_deref(), &local_name);
-    let old_val = with_dom(scope, |dom| match ns.as_deref() {
-        Some(uri) => get_attr_ns(dom, node_id, Some(uri), &local_name),
-        None => get_attr(dom, node_id, &local_name),
-    })
-    .flatten();
-    if let (Some(rep), Some(ov)) = (replaced, old_val.as_deref()) {
-        detach_attr(scope, rep, ov.to_string());
+    let same = |attr: &&Attribute| attr.name.is(name.ns.as_deref(), &name.local);
+    let replaced = find_attr_object(scope, el, node_id, |el| el.attrs.iter().find(same));
+    if let Some(replaced) = replaced {
+        let value = read_attr_value(scope, replaced.into()).unwrap_or_default();
+        detach_attr(scope, replaced, value);
+        // The new one may have another prefix, and takes the place of the old.
+        with_dom_mut(scope, |dom| {
+            let node = dom.get_mut(NodeId::from_raw(node_id))?;
+            let attrs = &mut node.as_element_mut()?.attrs;
+            attrs.iter_mut().find(|a| same(&&**a))?.name = name.clone();
+            Some(())
+        });
     }
 
     attach_attr(scope, attr_obj, el, node_id);
     if let Some(nnm) = get_or_create_named_node_map(scope, el, node_id) {
         let cache = nnm_attr_cache(scope, nnm);
-        if let Some(k) = v8_str(scope, &attr_cache_key(ns.as_deref(), &local_name)) {
+        if let Some(k) = v8_str(scope, &attr_cache_key(&name)) {
             let _ = cache.set(scope, k.into(), attr_obj.into());
         }
     }
-
-    match ns.as_deref() {
-        Some(uri) => set_attribute_ns_internal(scope, el, node_id, Some(uri), &local_name, val),
-        None => set_attribute_internal(scope, el, node_id, &local_name, val),
-    }
+    change_attribute(scope, el, node_id, &name, Some(detached_value));
 
     match replaced {
         Some(rep) => Some(rep.into()),
@@ -254,13 +238,9 @@ pub(crate) fn remove_attr_node_from_element<'s>(
     let Ok(attr_obj) = v8::Local::<v8::Object>::try_from(attr_val) else {
         return None;
     };
-    let (owner_id, local_name, ns) = {
+    let (owner_id, name) = {
         let st = rc.borrow();
-        (
-            st.owner_node_id,
-            st.local_name.clone(),
-            st.namespace.clone(),
-        )
+        (st.owner_node_id, st.name.clone())
     };
     if owner_id != Some(node_id) {
         throw_dom_exception(
@@ -271,10 +251,7 @@ pub(crate) fn remove_attr_node_from_element<'s>(
         return None;
     }
 
-    let removed_val = match ns.as_deref() {
-        Some(uri) => remove_attribute_ns_internal(scope, el, node_id, Some(uri), &local_name),
-        None => remove_attribute_internal(scope, el, node_id, &local_name),
-    };
+    let removed_val = change_attribute(scope, el, node_id, &name, None);
     detach_attr(scope, attr_obj, removed_val.unwrap_or_default());
     Some(attr_obj)
 }
@@ -283,24 +260,13 @@ pub(crate) fn remove_attr_node_from_element<'s>(
 // NamedNodeMap WebIDL callbacks & V8 158 interceptors
 // ============================================================================
 
-fn nnm_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'NamedNodeMap': Illegal constructor",
-    );
-}
-
 fn nnm_get_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
     let len = nnm_node_id(scope, args.this())
-        .and_then(|nid| with_dom(scope, |dom| list_attrs(dom, nid).len() as u32))
+        .and_then(|nid| with_dom(scope, |dom| attrs_of(dom, nid).len() as u32))
         .unwrap_or(0);
     rv.set_uint32(len);
 }
@@ -312,11 +278,7 @@ fn nnm_item_at<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let nid = nnm_node_id(scope, nnm)?;
     let el = nnm_owner_el(scope, nnm)?;
-    let (name, ns, _) = with_dom(scope, |dom| {
-        list_attrs(dom, nid).into_iter().nth(index as usize)
-    })
-    .flatten()?;
-    get_or_create_attr_for_element(scope, el, nid, ns.as_deref(), &name)
+    find_attr_object(scope, el, nid, |el| el.attrs.get(index as usize))
 }
 
 fn nnm_item<'s>(
@@ -364,7 +326,8 @@ fn nnm_get_named_item<'s>(
         rv.set_null();
         return;
     };
-    match get_or_create_attr_for_element(scope, el, nid, None, &name) {
+    let name = attribute_meant(scope, nid, name);
+    match find_attr_object(scope, el, nid, |el| el.attribute_written(&name)) {
         Some(attr) => rv.set(attr.into()),
         None => rv.set_null(),
     }
@@ -382,14 +345,8 @@ fn nnm_get_named_item_ns<'s>(
         );
         return;
     }
-    let ns_arg = args.get(0);
-    let ns = if ns_arg.is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, ns_arg) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
+    let Some(ns) = parse_nullable_ns(scope, args.get(0)) else {
+        return;
     };
     let Some(local) = to_rust_string(scope, args.get(1)) else {
         return;
@@ -399,7 +356,8 @@ fn nnm_get_named_item_ns<'s>(
         rv.set_null();
         return;
     };
-    match get_or_create_attr_for_element(scope, el, nid, ns.as_deref(), &local) {
+    let is_it = |attr: &&Attribute| attr.name.is(ns.as_deref(), &local);
+    match find_attr_object(scope, el, nid, |el| el.attrs.iter().find(is_it)) {
         Some(attr) => rv.set(attr.into()),
         None => rv.set_null(),
     }
@@ -424,6 +382,26 @@ fn nnm_set_named_item<'s>(
     }
 }
 
+/// Remove the attribute that `find` picks, and throw if there is none.
+fn remove_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    el: v8::Local<'s, v8::Object>,
+    node_id: u32,
+    find: impl FnOnce(&ElementData) -> Option<&Attribute>,
+    name: &str,
+    caller: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let Some(attr) = find_attr_object(scope, el, node_id, find) else {
+        throw_dom_exception(
+            scope,
+            &format!("{caller}: No item with name '{name}' was found."),
+            "NotFoundError",
+        );
+        return None;
+    };
+    remove_attr_node_from_element(scope, el, node_id, attr.into(), caller)
+}
+
 fn nnm_remove_named_item<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -441,18 +419,18 @@ fn nnm_remove_named_item<'s>(
     let (Some(nid), Some(el)) = (nnm_node_id(scope, this), nnm_owner_el(scope, this)) else {
         return;
     };
-    let Some(attr) = get_or_create_attr_for_element(scope, el, nid, None, &name) else {
-        throw_dom_exception(
-            scope,
-            &format!("{caller}: No item with name '{name}' was found."),
-            "NotFoundError",
-        );
-        return;
-    };
-    if let Some(old_val) = remove_attribute_internal(scope, el, nid, &name) {
-        detach_attr(scope, attr, old_val);
+    let meant = attribute_meant(scope, nid, name.clone());
+    let attr = remove_item(
+        scope,
+        el,
+        nid,
+        |el| el.attribute_written(&meant),
+        &name,
+        caller,
+    );
+    if let Some(attr) = attr {
+        rv.set(attr.into());
     }
-    rv.set(attr.into());
 }
 
 fn nnm_remove_named_item_ns<'s>(
@@ -465,14 +443,8 @@ fn nnm_remove_named_item_ns<'s>(
         throw_type_error(scope, &format!("{caller}: 2 arguments required."));
         return;
     }
-    let ns_arg = args.get(0);
-    let ns = if ns_arg.is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, ns_arg) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
+    let Some(ns) = parse_nullable_ns(scope, args.get(0)) else {
+        return;
     };
     let Some(local) = to_rust_string(scope, args.get(1)) else {
         return;
@@ -481,18 +453,20 @@ fn nnm_remove_named_item_ns<'s>(
     let (Some(nid), Some(el)) = (nnm_node_id(scope, this), nnm_owner_el(scope, this)) else {
         return;
     };
-    let Some(attr) = get_or_create_attr_for_element(scope, el, nid, ns.as_deref(), &local) else {
-        throw_dom_exception(
-            scope,
-            &format!("{caller}: No item with name '{local}' was found."),
-            "NotFoundError",
-        );
-        return;
-    };
-    if let Some(old_val) = remove_attribute_ns_internal(scope, el, nid, ns.as_deref(), &local) {
-        detach_attr(scope, attr, old_val);
+    let attr = remove_item(
+        scope,
+        el,
+        nid,
+        |el| {
+            let mut attrs = el.attrs.iter();
+            attrs.find(|attr| attr.name.is(ns.as_deref(), &local))
+        },
+        &local,
+        caller,
+    );
+    if let Some(attr) = attr {
+        rv.set(attr.into());
     }
-    rv.set(attr.into());
 }
 
 fn nnm_indexed_getter<'s>(
@@ -515,7 +489,7 @@ fn nnm_indexed_query<'s>(
     mut rv: v8::ReturnValue<v8::Integer>,
 ) -> v8::Intercepted {
     let len = nnm_node_id(scope, args.holder())
-        .and_then(|nid| with_dom(scope, |dom| list_attrs(dom, nid).len() as u32))
+        .and_then(|nid| with_dom(scope, |dom| attrs_of(dom, nid).len() as u32))
         .unwrap_or(0);
     if index < len {
         rv.set_int32(1); // PropertyAttribute::READ_ONLY
@@ -530,7 +504,7 @@ fn nnm_indexed_enumerator<'s>(
     mut rv: v8::ReturnValue<v8::Array>,
 ) {
     let len = nnm_node_id(scope, args.holder())
-        .and_then(|nid| with_dom(scope, |dom| list_attrs(dom, nid).len() as u32))
+        .and_then(|nid| with_dom(scope, |dom| attrs_of(dom, nid).len() as u32))
         .unwrap_or(0);
     let out = v8::Array::new(scope, len as i32);
     for i in 0..len {
@@ -557,7 +531,8 @@ fn nnm_named_getter<'s>(
     let (Some(nid), Some(el)) = (nnm_node_id(scope, holder), nnm_owner_el(scope, holder)) else {
         return v8::Intercepted::kNo;
     };
-    if let Some(attr) = get_or_create_attr_for_element(scope, el, nid, None, &name) {
+    let name = attribute_meant(scope, nid, name);
+    if let Some(attr) = find_attr_object(scope, el, nid, |el| el.attribute_written(&name)) {
         rv.set(attr.into());
         return v8::Intercepted::kYes;
     }
@@ -578,7 +553,10 @@ fn nnm_named_query<'s>(
         return v8::Intercepted::kNo;
     }
     let exists = nnm_node_id(scope, args.holder())
-        .and_then(|nid| with_dom(scope, |dom| get_attr(dom, nid, &name).is_some()))
+        .and_then(|nid| {
+            let name = attribute_meant(scope, nid, name);
+            with_dom(scope, |dom| has_attr(dom, nid, &name))
+        })
         .unwrap_or(false);
     if exists {
         // READ_ONLY (1) | DONT_ENUM (2) = 3: visible to getOwnPropertyNames, not Object.keys.
@@ -596,11 +574,9 @@ fn nnm_named_enumerator<'s>(
     let names: Vec<String> = nnm_node_id(scope, args.holder())
         .and_then(|nid| {
             with_dom(scope, |dom| {
-                list_attrs(dom, nid)
-                    .into_iter()
-                    .map(|(n, _, _)| n)
-                    .filter(|n| !is_v8_array_index(n))
-                    .collect()
+                let mut names = list_attr_names(dom, nid);
+                names.retain(|n| !is_v8_array_index(n));
+                names
             })
         })
         .unwrap_or_default();
@@ -656,7 +632,7 @@ pub(super) fn install_named_node_map(scope: &mut v8::PinScope) {
                 | v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS,
         );
 
-    InterfaceBuilder::new(scope, InterfaceId::NamedNodeMap, nnm_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::NamedNodeMap)
         .indexed_property_handler(indexed_cfg)
         .named_property_handler(named_cfg)
         .getter("length", nnm_get_length)

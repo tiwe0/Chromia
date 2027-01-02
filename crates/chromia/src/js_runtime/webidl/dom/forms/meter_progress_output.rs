@@ -11,8 +11,9 @@ use crate::js_runtime::webidl::builder::reflect::parse_html_f64;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, throw_type_error, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom, with_dom_mut};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::wrapper::try_node_id;
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
@@ -330,13 +331,14 @@ fn output_set_value<'s>(
     let already_dirty = s
         .get_slot::<FormControlStore>()
         .is_some_and(|st| st.dirty_values.contains_key(&id));
-    if !already_dirty {
-        let orig = with_dom(s, |dom| dom.text_content(NodeId::from_raw(id))).unwrap_or_default();
-        if let Some(st) = s.get_slot_mut::<FormControlStore>() {
-            st.dirty_values.insert(id, orig);
-        }
+    let text = with_dom(s, |dom| dom.text_content(NodeId::from_raw(id))).unwrap_or_default();
+    let is_same = text == val;
+    if !already_dirty && let Some(st) = s.get_slot_mut::<FormControlStore>() {
+        st.dirty_values.insert(id, text);
     }
-    let _ = with_dom_mut(s, |dom| dom.set_text_content(NodeId::from_raw(id), &val));
+    if !is_same {
+        set_text(s, id, val);
+    }
 }
 
 fn output_get_default_value<'s>(
@@ -376,7 +378,7 @@ fn output_set_default_value<'s>(
             st.dirty_values.insert(id, val);
         }
     } else {
-        let _ = with_dom_mut(s, |dom| dom.set_text_content(NodeId::from_raw(id), &val));
+        set_text(s, id, val);
     }
 }
 

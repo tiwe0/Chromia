@@ -15,8 +15,10 @@ use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_layout::compute_element_rect_and_offsets;
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge::{self, FrameSrcClass};
+use crate::js_runtime::webidl::navigation;
 use crate::net::HttpClient;
 use crate::page::Page;
+use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_frames::{FrameError, FrameInfo, FrameRect, FrameTarget};
 use crate::stealth::StealthProfile;
 
@@ -192,7 +194,7 @@ pub(crate) fn enumerate_doc_frames(
                 let did = frame_bridge::ensure_same_origin_doc_id(scope, nid, preloaded);
                 let live_url =
                     frame_bridge::with_same_origin_context(scope, nid, preloaded, |cs| {
-                        frame_bridge::read_live_href(cs)
+                        navigation::current_href(cs)
                     })
                     .unwrap_or_else(|| src_class.resolved_url().to_string());
                 let count = did
@@ -304,7 +306,7 @@ impl Page {
             let live_href = child
                 .event_loop
                 .runtime_mut()
-                .with_scope(frame_bridge::read_live_href);
+                .with_scope(navigation::current_href);
             let url = if !live_href.is_empty() && live_href != "about:blank" {
                 live_href
             } else if !child.url.is_empty() {
@@ -339,7 +341,7 @@ impl Page {
         let borrowed = op_state.borrow();
         let client = borrowed
             .try_borrow::<FetchState>()
-            .and_then(|fs| fs.client.clone());
+            .and_then(FetchState::client);
         let profile = borrowed
             .try_borrow::<StealthState>()
             .and_then(|ss| ss.profile.clone())
@@ -474,6 +476,7 @@ impl Page {
             resolved_url,
             &client,
             profile.as_ref(),
+            DEFAULT_EVAL_TIMEOUT,
         ))
         .await
         .map_err(|e| {

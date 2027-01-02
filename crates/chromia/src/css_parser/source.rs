@@ -65,64 +65,48 @@ impl<'a> SourceInput<'a> {
 
     /// Peek at the current code point without consuming.
     /// Returns normalized character (CR→LF, NULL→U+FFFD).
+    #[inline]
     pub fn current_char(&self) -> Option<char> {
-        if self.pos >= self.bytes.len() {
-            return None;
-        }
-        let ch = self.decode_char_at(self.pos);
-        Some(Self::normalize(ch))
+        self.char_at(self.pos).map(normalize)
     }
 
     /// Peek ahead by `n` code points (0 = current).
     pub fn peek_char(&self, n: usize) -> Option<char> {
         let mut pos = self.pos;
         for _ in 0..n {
-            if pos >= self.bytes.len() {
-                return None;
-            }
-            let ch = self.decode_char_at(pos);
-            pos += ch.len_utf8();
-            // Skip the \n after \r\n
-            if ch == '\r' && pos < self.bytes.len() && self.bytes[pos] == b'\n' {
-                pos += 1;
-            }
+            pos = self.behind(pos, self.char_at(pos)?);
         }
-        if pos >= self.bytes.len() {
-            return None;
-        }
-        let ch = self.decode_char_at(pos);
-        Some(Self::normalize(ch))
+        self.char_at(pos).map(normalize)
     }
 
     /// Consume and return the current code point, advancing position.
+    #[inline]
     pub fn next_char(&mut self) -> Option<char> {
-        if self.pos >= self.bytes.len() {
-            return None;
-        }
-
-        let ch = self.decode_char_at(self.pos);
-        self.pos += ch.len_utf8();
-
-        let normalized = Self::normalize(ch);
-
-        // Handle CR normalization: CR -> LF, skip following LF if CRLF
-        if ch == '\r' {
-            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'\n' {
-                self.pos += 1;
-            }
-            self.line += 1;
-            self.column = 1;
-            return Some('\n');
-        }
-
-        if ch == '\n' || ch == '\x0C' {
+        let written = self.char_at(self.pos)?;
+        self.pos = self.behind(self.pos, written);
+        let ch = normalize(written);
+        if ch == '\n' {
             self.line += 1;
             self.column = 1;
         } else {
             self.column += 1;
         }
+        Some(ch)
+    }
 
-        Some(normalized)
+    /// Pass the characters in front that can stand in a name as they are.
+    pub(crate) fn skip_name(&mut self) {
+        for byte in &self.bytes[self.pos..] {
+            match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'\0' | 0xC0.. => {
+                    self.column += 1;
+                }
+                // Inside of a character.
+                0x80..0xC0 => {}
+                _ => return,
+            }
+            self.pos += 1;
+        }
     }
 
     /// Reconsume: back up one code point. Only valid after next_char().
@@ -165,17 +149,33 @@ impl<'a> SourceInput<'a> {
             .all(|(&a, b)| a.eq_ignore_ascii_case(&b))
     }
 
-    fn decode_char_at(&self, pos: usize) -> char {
-        // Safety: input is valid UTF-8 (it's a &str)
-        self.input[pos..].chars().next().unwrap_or('\0')
+    /// The character at `pos` as it is written.
+    #[inline]
+    fn char_at(&self, pos: usize) -> Option<char> {
+        let first = *self.bytes.get(pos)?;
+        if first.is_ascii() {
+            Some(char::from(first))
+        } else {
+            self.input[pos..].chars().next()
+        }
     }
 
-    fn normalize(ch: char) -> char {
-        match ch {
-            '\0' => '\u{FFFD}',
-            '\x0C' => '\n', // Form feed → newline
-            other => other,
-        }
+    /// Where the input goes on behind `written`, which is at `pos`. A CR takes
+    /// the LF behind it along.
+    #[inline]
+    fn behind(&self, pos: usize, written: char) -> usize {
+        let next = pos + written.len_utf8();
+        let is_pair = written == '\r' && self.bytes.get(next) == Some(&b'\n');
+        next + usize::from(is_pair)
+    }
+}
+
+#[inline]
+fn normalize(ch: char) -> char {
+    match ch {
+        '\0' => '\u{FFFD}',
+        '\r' | '\x0C' => '\n',
+        other => other,
     }
 }
 
@@ -224,6 +224,29 @@ mod tests {
         assert_eq!(src.next_char(), Some('a'));
         assert_eq!(src.next_char(), Some('\n'));
         assert_eq!(src.next_char(), Some('b'));
+    }
+
+    /// What is looked at is what will be read.
+    #[test]
+    fn ends_of_lines_are_lf_before_they_are_read() {
+        for end in ["\n", "\r", "\r\n", "\x0C"] {
+            let input = format!("{end}b");
+            let mut src = SourceInput::new(&input);
+            assert_eq!(src.current_char(), Some('\n'), "{end:?}");
+            assert_eq!(src.peek_char(1), Some('b'), "{end:?}");
+            assert_eq!(src.next_char(), Some('\n'), "{end:?}");
+            assert_eq!(src.current_char(), Some('b'), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_passed_at_once() {
+        let mut src = SourceInput::new("größe_1-\0名 x");
+        src.skip_name();
+        assert_eq!(src.slice_from(0), "größe_1-\0名");
+        assert_eq!(src.location().column, 11);
+        src.skip_name();
+        assert_eq!(src.current_char(), Some(' '));
     }
 
     #[test]

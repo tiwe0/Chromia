@@ -16,7 +16,8 @@
 use super::nav_metrics::ensure_nav_metrics;
 use super::perf_object::{PerformanceState, read_document_ready_state, time_origin_for_perf};
 use crate::js_runtime::webidl::builder::{
-    define_on_global, delete_private, get_private, get_prop, set_private, throw_type_error, v8_str,
+    define_on_global, delete_private, get_private, get_prop, illegal_constructor_cb, set_private,
+    throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -80,22 +81,6 @@ const NAV_CONSTS: &[(&str, u32)] = &[
     ("TYPE_RESERVED", 255),
 ];
 
-fn illegal_ctor_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let name = args
-        .data()
-        .to_string(scope)
-        .map(|s| s.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "Interface".to_string());
-    throw_type_error(
-        scope,
-        &format!("Failed to construct '{name}': Illegal constructor"),
-    );
-}
-
 fn add_template_getter(
     scope: &mut v8::PinScope,
     proto_tmpl: v8::Local<v8::ObjectTemplate>,
@@ -147,7 +132,7 @@ fn ensure_legacy_templates(scope: &mut v8::PinScope) {
 
     // 1. PerformanceTiming
     let timing_name = v8_str(scope, "PerformanceTiming").expect("v8 str");
-    let timing = v8::FunctionTemplate::builder(illegal_ctor_cb)
+    let timing = v8::FunctionTemplate::builder(illegal_constructor_cb)
         .length(0)
         .data(timing_name.into())
         .build(scope);
@@ -167,7 +152,7 @@ fn ensure_legacy_templates(scope: &mut v8::PinScope) {
 
     // 2. PerformanceNavigation
     let nav_name = v8_str(scope, "PerformanceNavigation").expect("v8 str");
-    let navigation = v8::FunctionTemplate::builder(illegal_ctor_cb)
+    let navigation = v8::FunctionTemplate::builder(illegal_constructor_cb)
         .length(0)
         .data(nav_name.into())
         .build(scope);
@@ -228,6 +213,7 @@ pub(crate) fn install_legacy_perf_interfaces(scope: &mut v8::PinScope) {
             if let Some(n) = v8_str(scope, name) {
                 func.set_name(n);
             }
+            WebIdlStore::link_constructor(scope, func, None, WebIdlStore::get_constructor);
             define_on_global(scope, name, func.into());
         }
     }

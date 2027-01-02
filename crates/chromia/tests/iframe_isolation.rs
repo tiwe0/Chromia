@@ -1,6 +1,31 @@
 //! Iframe V8 isolation tests — verify separate JS context per iframe.
 
 use chromia::Page;
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+/// Serve the HTML of `page` for every path, on a free port.
+fn serve(page: fn(&str) -> String) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut request = [0u8; 8192];
+                let len = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..len]);
+                let body = page(request.split_whitespace().nth(1).unwrap_or("/"));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+            });
+        }
+    });
+    base
+}
 
 #[tokio::test]
 async fn iframe_srcdoc_creates_child() {
@@ -170,4 +195,92 @@ async fn fp_e1_post_js_injected_iframe_is_materialized() {
         .rematerialize_iframes("https://example.test/", &client, &profile)
         .await;
     assert_eq!(n2, 0, "rematerialize must be idempotent");
+}
+
+#[tokio::test]
+async fn a_frame_survives_the_errors_of_its_scripts() {
+    const FRAME: &str = "<script>
+        Promise.reject(new Error('a promise'));
+        setTimeout(() => { throw new Error('a timer') }, 0);
+        setTimeout(() => { globalThis.firedAt = location.href }, 20);
+    </script>";
+    let base = serve(|path| match path {
+        "/" => format!(
+            r#"<!DOCTYPE html><iframe src=/frame></iframe><iframe srcdoc="{FRAME}"></iframe>"#
+        ),
+        _ => FRAME.into(),
+    });
+    let profile = chromia::stealth::presets::chrome_160_linux();
+    let mut page = Page::navigate(&base, profile, 1).await.unwrap();
+    assert_eq!(page.child_iframe_count(), 2);
+    let fired_at = "new Promise((done) => {
+        const look = () => globalThis.firedAt ? done(firedAt) : setTimeout(look, 5);
+        look();
+    })";
+    for (index, address) in [(0, format!("{base}/frame")), (1, "about:blank".into())] {
+        let frame = page.child_iframe(index).unwrap();
+        let answer = frame.evaluate_json_with_options(fired_at, true, None).await;
+        assert_eq!(answer.unwrap(), address);
+    }
+}
+
+/// The scripts of a frame of the same origin run in a context of their own in
+/// the isolate of the page. Each of these used to end the process.
+#[tokio::test]
+async fn errors_in_a_realm_of_the_page_are_harmless() {
+    for script in [
+        "Promise.reject(1).catch(() => 0)",
+        "Promise.reject(new Error('x'))",
+        "(async () => { undefined.x })()",
+        "setTimeout(() => { throw new Error('x') })",
+        "import('/missing.js').catch(() => 0)",
+    ] {
+        let html = format!(
+            "<!DOCTYPE html><iframe id=f srcdoc=\"<p>frame</p><script>{script}</script>\"></iframe>
+            <script>document.querySelector('#f').contentDocument.body</script>"
+        );
+        let profile = None::<chromia::stealth::StealthProfile>;
+        let mut page = Page::from_html(&html, profile).await.unwrap();
+        let text = "document.querySelector('#f').contentDocument.querySelector('p').textContent";
+        assert_eq!(page.evaluate(text).unwrap(), "frame", "{script}");
+    }
+}
+
+/// A module would run in the context of the page, and change that instead.
+#[tokio::test]
+async fn modules_of_a_frame_do_not_run_in_the_page() {
+    let html = "<!DOCTYPE html><title>page</title><iframe id=f srcdoc=\"<script>
+            import('data:text/javascript,document.title=1')
+                .catch((e) => { document.title = e.constructor === TypeError })
+        </script>\"></iframe>
+        <script>const frame = document.querySelector('#f').contentDocument</script>";
+    let profile = chromia::stealth::presets::chrome_160_macos();
+    let mut page = Page::from_html(html, Some(profile)).await.unwrap();
+    let titles = page.evaluate("[document.title, frame.title].join()");
+    assert_eq!(titles.unwrap(), "page,true");
+
+    // The page itself has modules.
+    page.evaluate("import('data:text/javascript,document.title=1')")
+        .unwrap();
+    let wait = std::time::Duration::from_secs(5);
+    page.event_loop().run_until_idle(wait).await.unwrap();
+    assert_eq!(page.evaluate("document.title").unwrap(), "1");
+}
+
+#[tokio::test]
+async fn frames_with_nothing_to_do_do_not_hold_up_the_page() {
+    let base = serve(|path| match path {
+        "/" => format!(
+            "<!DOCTYPE html>{}",
+            "<iframe src=/frame></iframe>".repeat(10)
+        ),
+        _ => "<p>frame</p>".into(),
+    });
+    let profile = chromia::stealth::presets::chrome_160_linux();
+    let start = Instant::now();
+    let page = Page::navigate(&base, profile, 1).await.unwrap();
+    let took = start.elapsed();
+    assert_eq!(page.child_iframe_count(), 10);
+    // Each of them used to spin for 150 ms, as if it had asked for another page.
+    assert!(took < Duration::from_millis(1200), "took {took:?}");
 }

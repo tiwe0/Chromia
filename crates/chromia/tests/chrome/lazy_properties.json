@@ -1,0 +1,526 @@
+{
+  "Image": [
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    "Image",
+    0,
+    "function Image() { [native code] }",
+    [
+      "object",
+      false,
+      false,
+      false,
+      false
+    ],
+    true,
+    "HTMLImageElement",
+    "img",
+    true,
+    [
+      "length",
+      "name",
+      "prototype"
+    ],
+    "TypeError: Failed to construct 'Image': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
+    true
+  ],
+  "Audio": [
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    "Audio",
+    0,
+    "function Audio() { [native code] }",
+    [
+      "object",
+      false,
+      false,
+      false,
+      false
+    ],
+    true,
+    "HTMLAudioElement",
+    "audio",
+    true,
+    [
+      "length",
+      "name",
+      "prototype"
+    ],
+    "TypeError: Failed to construct 'Audio': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
+    true
+  ],
+  "Option": [
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    "Option",
+    0,
+    "function Option() { [native code] }",
+    [
+      "object",
+      false,
+      false,
+      false,
+      false
+    ],
+    true,
+    "HTMLOptionElement",
+    "option",
+    true,
+    [
+      "length",
+      "name",
+      "prototype"
+    ],
+    "TypeError: Failed to construct 'Option': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
+    true
+  ],
+  "GPUBufferUsage": [
+    [
+      "object",
+      true,
+      false,
+      true,
+      false
+    ],
+    "[object GPUBufferUsage]",
+    [
+      [
+        "MAP_READ",
+        1
+      ],
+      [
+        "MAP_WRITE",
+        2
+      ],
+      [
+        "COPY_SRC",
+        4
+      ],
+      [
+        "COPY_DST",
+        8
+      ],
+      [
+        "INDEX",
+        16
+      ],
+      [
+        "VERTEX",
+        32
+      ],
+      [
+        "UNIFORM",
+        64
+      ],
+      [
+        "STORAGE",
+        128
+      ],
+      [
+        "INDIRECT",
+        256
+      ],
+      [
+        "QUERY_RESOLVE",
+        512
+      ]
+    ],
+    [
+      "number",
+      false,
+      true,
+      false,
+      false
+    ],
+    [
+      "string",
+      false,
+      false,
+      true,
+      false
+    ],
+    true,
+    true
+  ],
+  "GPUMapMode": [
+    [
+      "object",
+      true,
+      false,
+      true,
+      false
+    ],
+    "[object GPUMapMode]",
+    [
+      [
+        "READ",
+        1
+      ],
+      [
+        "WRITE",
+        2
+      ]
+    ],
+    [
+      "number",
+      false,
+      true,
+      false,
+      false
+    ],
+    [
+      "string",
+      false,
+      false,
+      true,
+      false
+    ],
+    true,
+    true
+  ],
+  "GPUTextureUsage": [
+    [
+      "object",
+      true,
+      false,
+      true,
+      false
+    ],
+    "[object GPUTextureUsage]",
+    [
+      [
+        "COPY_SRC",
+        1
+      ],
+      [
+        "COPY_DST",
+        2
+      ],
+      [
+        "TEXTURE_BINDING",
+        4
+      ],
+      [
+        "STORAGE_BINDING",
+        8
+      ],
+      [
+        "RENDER_ATTACHMENT",
+        16
+      ],
+      [
+        "TRANSIENT_ATTACHMENT",
+        32
+      ]
+    ],
+    [
+      "number",
+      false,
+      true,
+      false,
+      false
+    ],
+    [
+      "string",
+      false,
+      false,
+      true,
+      false
+    ],
+    true,
+    true
+  ],
+  "GPUShaderStage": [
+    [
+      "object",
+      true,
+      false,
+      true,
+      false
+    ],
+    "[object GPUShaderStage]",
+    [
+      [
+        "VERTEX",
+        1
+      ],
+      [
+        "FRAGMENT",
+        2
+      ],
+      [
+        "COMPUTE",
+        4
+      ]
+    ],
+    [
+      "number",
+      false,
+      true,
+      false,
+      false
+    ],
+    [
+      "string",
+      false,
+      false,
+      true,
+      false
+    ],
+    true,
+    true
+  ],
+  "GPUColorWrite": [
+    [
+      "object",
+      true,
+      false,
+      true,
+      false
+    ],
+    "[object GPUColorWrite]",
+    [
+      [
+        "RED",
+        1
+      ],
+      [
+        "GREEN",
+        2
+      ],
+      [
+        "BLUE",
+        4
+      ],
+      [
+        "ALPHA",
+        8
+      ],
+      [
+        "ALL",
+        15
+      ]
+    ],
+    [
+      "number",
+      false,
+      true,
+      false,
+      false
+    ],
+    [
+      "string",
+      false,
+      false,
+      true,
+      false
+    ],
+    true,
+    true
+  ],
+  "URLSearchParams[Symbol.iterator]": [
+    true,
+    "entries",
+    0,
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    [
+      "function",
+      true,
+      true,
+      true,
+      false
+    ]
+  ],
+  "Headers[Symbol.iterator]": [
+    true,
+    "entries",
+    0,
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    [
+      "function",
+      true,
+      true,
+      true,
+      false
+    ]
+  ],
+  "FormData[Symbol.iterator]": [
+    true,
+    "entries",
+    0,
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    [
+      "function",
+      true,
+      true,
+      true,
+      false
+    ]
+  ],
+  "RTCStatsReport[Symbol.iterator]": [
+    true,
+    "entries",
+    0,
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    [
+      "function",
+      true,
+      true,
+      true,
+      false
+    ]
+  ],
+  "GPUSupportedFeatures[Symbol.iterator]": [
+    true,
+    "values",
+    0,
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    [
+      "function",
+      true,
+      true,
+      true,
+      false
+    ]
+  ],
+  "WGSLLanguageFeatures[Symbol.iterator]": [
+    true,
+    "values",
+    0,
+    [
+      "function",
+      true,
+      false,
+      true,
+      false
+    ],
+    [
+      "function",
+      true,
+      true,
+      true,
+      false
+    ]
+  ],
+  "listeners of visualViewport": [
+    true,
+    1
+  ],
+  "listeners of documentPictureInPicture": [
+    true,
+    1
+  ],
+  "listeners of performance": [
+    true,
+    1
+  ],
+  "listeners of speechSynthesis": [
+    true,
+    1
+  ],
+  "listeners of cookieStore": [
+    true,
+    1
+  ],
+  "listeners of orientation": [
+    true,
+    1
+  ],
+  "listeners of navigator.bluetooth": [
+    true,
+    1
+  ],
+  "listeners of navigator.clipboard": [
+    true,
+    1
+  ],
+  "listeners of navigator.connection": [
+    true,
+    1
+  ],
+  "listeners of navigator.devicePosture": [
+    true,
+    1
+  ],
+  "listeners of navigator.gpu": "TypeError: Illegal invocation",
+  "listeners of navigator.hid": [
+    true,
+    1
+  ],
+  "listeners of navigator.ink": "TypeError: Illegal invocation",
+  "listeners of navigator.keyboard": "TypeError: Illegal invocation",
+  "listeners of navigator.locks": "TypeError: Illegal invocation",
+  "listeners of navigator.mediaDevices": [
+    true,
+    1
+  ],
+  "listeners of navigator.mediaSession": "TypeError: Illegal invocation",
+  "listeners of navigator.permissions": "TypeError: Illegal invocation",
+  "listeners of navigator.serial": [
+    true,
+    1
+  ],
+  "listeners of navigator.serviceWorker": [
+    true,
+    1
+  ],
+  "listeners of navigator.storage": "TypeError: Illegal invocation",
+  "listeners of navigator.usb": [
+    true,
+    1
+  ],
+  "listeners of navigator.virtualKeyboard": [
+    true,
+    1
+  ],
+  "listeners of navigator.wakeLock": "TypeError: Illegal invocation",
+  "listeners of navigator.windowControlsOverlay": [
+    true,
+    1
+  ]
+}

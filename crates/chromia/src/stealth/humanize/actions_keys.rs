@@ -642,7 +642,7 @@ fn advance_focus_tab(scope: &mut v8::PinScope, current: v8::Local<v8::Object>, r
     else {
         return;
     };
-    let sel_str = "a[href], button:not([disabled]), input:not([disabled]):not([type=\"hidden\"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"]), [contenteditable=\"true\"]";
+    let sel_str = ":any-link, button:not([disabled]), input:not([disabled]):not([type=\"hidden\"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"]), [contenteditable=\"true\"]";
     let Some(sel_v8) = v8_str(scope, sel_str) else {
         return;
     };

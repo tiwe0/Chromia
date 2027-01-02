@@ -1,0 +1,88 @@
+{
+  "(color:red)": [
+    true,
+    "(color:red)",
+    "@supports (color:red) {\n  p { width: 1px; }\n}"
+  ],
+  "(content: 'a')": [
+    true,
+    "(content: 'a')",
+    "@supports (content: 'a') {\n  p { width: 1px; }\n}"
+  ],
+  "(content: \"a\")": [
+    true,
+    "(content: \"a\")",
+    "@supports (content: \"a\") {\n  p { width: 1px; }\n}"
+  ],
+  "(background: url('x.png'))": [
+    true,
+    "(background: url('x.png'))",
+    "@supports (background: url('x.png')) {\n  p { width: 1px; }\n}"
+  ],
+  "(background: url( x.png ))": [
+    true,
+    "(background: url( x.png ))",
+    "@supports (background: url( x.png )) {\n  p { width: 1px; }\n}"
+  ],
+  "selector([a='b'])": [
+    true,
+    "selector([a='b'])",
+    "@supports selector([a='b']) {\n  p { width: 1px; }\n}"
+  ],
+  "selector(a>b)": [
+    true,
+    "selector(a>b)",
+    "@supports selector(a>b) {\n  p { width: 1px; }\n}"
+  ],
+  " (color:red)  and  (  color : blue )  ": [
+    true,
+    "(color:red) and ( color : blue )",
+    "@supports (color:red) and ( color : blue ) {\n  p { width: 1px; }\n}"
+  ],
+  "(color:red)\n\tor\n(nothing:at all)": [
+    true,
+    "(color:red) or (nothing:at all)",
+    "@supports (color:red) or (nothing:at all) {\n  p { width: 1px; }\n}"
+  ],
+  "/* a */ (content:/* b */ \"a\")/* c */": [
+    true,
+    "(content:/* b */ \"a\")/* c */",
+    "@supports (content:/* b */ \"a\")/* c */ {\n  p { width: 1px; }\n}"
+  ],
+  "not (color:red)": [
+    false,
+    "not (color:red)",
+    "@supports not (color:red) {\n  p { width: 1px; }\n}"
+  ],
+  "NOT (nothing:at all)": [
+    true,
+    "NOT (nothing:at all)",
+    "@supports NOT (nothing:at all) {\n  p { width: 1px; }\n}"
+  ],
+  "((color:red))": [
+    true,
+    "((color:red))",
+    "@supports ((color:red)) {\n  p { width: 1px; }\n}"
+  ],
+  "(--x: {a:b})": [
+    true,
+    "(--x: {a:b})",
+    "@supports (--x: {a:b}) {\n  p { width: 1px; }\n}"
+  ],
+  "(content: \"\\41\")": [
+    true,
+    "(content: \"\\41\")",
+    "@supports (content: \"\\41\") {\n  p { width: 1px; }\n}"
+  ],
+  "(content: 'a  b\\\n c')": [
+    true,
+    "(content: 'a b\\ c')",
+    "@supports (content: 'a b\\ c') {\n  p { width: 1px; }\n}"
+  ],
+  "(color:/**//**/red)": [
+    true,
+    "(color:/**//**/red)",
+    "@supports (color:/**//**/red) {\n  p { width: 1px; }\n}"
+  ],
+  "(color:red": null
+}

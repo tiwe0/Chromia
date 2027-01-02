@@ -20,7 +20,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
-use chromia::host::{CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager};
+use chromia::host::{
+    CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager, NavigateOptions,
+};
 use chromia::page_spa::SpaWaitOptions;
 use chromia::stealth::presets::chrome_160_linux;
 
@@ -334,9 +336,12 @@ async fn post_commit_wait_for_spa_timeout_preserves_partial_page_and_tab_meta() 
         .navigate_with_options(
             "partial-preserve",
             &server.url("/partial-spa"),
-            1,
-            Some(Duration::from_millis(900)),
-            Some(wait),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_millis(900)),
+                wait: Some(wait),
+                ..Default::default()
+            },
         )
         .await
         .expect_err("unsatisfied selector must time out");
@@ -593,9 +598,12 @@ async fn sse_and_heartbeat_fetches_do_not_deadlock_host_networkidle() {
         .navigate_with_options(
             "heartbeat-idle",
             &server.url("/sse-app"),
-            1,
-            Some(Duration::from_secs(5)),
-            Some(sse_wait),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(sse_wait),
+                ..Default::default()
+            },
         )
         .await
         .expect("SSE stream must not stall networkidle");
@@ -625,9 +633,12 @@ async fn sse_and_heartbeat_fetches_do_not_deadlock_host_networkidle() {
         .navigate_with_options(
             "heartbeat-idle",
             &server.url("/heartbeat-app"),
-            1,
-            Some(Duration::from_secs(5)),
-            Some(hb_wait),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(5)),
+                wait: Some(hb_wait),
+                ..Default::default()
+            },
         )
         .await
         .expect("network_idle_max_inflight=1 must tolerate 1 background heartbeat fetch");

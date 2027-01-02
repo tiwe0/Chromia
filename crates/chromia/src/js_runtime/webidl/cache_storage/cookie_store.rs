@@ -5,14 +5,14 @@
 //! getters, or invalid cookie options (never throwing synchronously).
 
 use super::cookie_event::{
-    CookieItem, cookie_item_to_v8, current_page_url, dispatch_cookie_change, persist_cookie_to_net,
-    read_all_cookies,
+    CookieItem, cookie_item_to_v8, dispatch_cookie_change, persist_cookie_to_net, read_all_cookies,
 };
 use super::{make_rejected_type_error, make_rejected_with};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
     throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop,
 };
+use crate::js_runtime::webidl::navigation::{current_href, origin, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use url::Url;
@@ -110,7 +110,7 @@ fn validate_cookie_domain(
         return Err("Cookie domain contains invalid characters.");
     }
     let normalized = raw.to_ascii_lowercase();
-    let Some(host) = Url::parse(&current_page_url(scope))
+    let Some(host) = Url::parse(&current_href(scope))
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
     else {
@@ -173,17 +173,9 @@ fn parse_get_filter<'s>(
             .unwrap_or_else(|| CookieErr::TypeErr("Failed to read url".to_string())));
     };
     if let Some(u) = url_opt {
-        let base = Url::parse(&current_page_url(tc)).ok();
-        let parsed = Url::parse(&u)
-            .or_else(|_| {
-                base.as_ref()
-                    .ok_or(())
-                    .and_then(|b| b.join(&u).map_err(|_| ()))
-            })
-            .map_err(|_| CookieErr::TypeErr(format!("Invalid URL: {u}")))?;
-        if let Some(b) = base
-            && parsed.origin() != b.origin()
-        {
+        let parsed =
+            resolve_url(tc, &u).ok_or_else(|| CookieErr::TypeErr(format!("Invalid URL: {u}")))?;
+        if parsed.origin() != origin(tc) {
             return Err(CookieErr::TypeErr(
                 "URL must match the document origin.".to_string(),
             ));

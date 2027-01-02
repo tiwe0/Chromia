@@ -50,7 +50,9 @@ pub(crate) use shared::{can_play_media_type, is_media_type_supported};
 
 use deno_core::v8;
 
-use crate::js_runtime::webidl::builder::{define_on_global, delete_private, get_prop, v8_str};
+use crate::js_runtime::webidl::builder::{
+    delete_private, get_prop, install_template_on_global, v8_str,
+};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use shared::{define_getter_prop, is_gecko_ua, is_worker_realm, read_is_secure_context};
 
@@ -178,35 +180,11 @@ fn attach_navigator_accessors(scope: &mut v8::PinScope, is_worker: bool) {
 
 fn media_rtc_context_hook(scope: &mut v8::PinScope) {
     let is_worker = is_worker_realm(scope);
-    font_face_set::context_hook(scope, is_worker);
+    font_face_set::install_fonts_accessors(scope, is_worker);
     if !is_worker {
         media_stream::install_window_aliases(scope);
         rtc_peer::install_window_aliases(scope);
-        rtc_events_stats::context_hook(scope);
     }
-}
-
-/// Wire per-context `[Symbol.iterator]` aliases for `FontFaceSet` and
-/// `RTCStatsReport` once `LazyGroup::MediaRtc` templates exist.
-pub(crate) fn wire_context_extras(scope: &mut v8::PinScope) {
-    let is_worker = is_worker_realm(scope);
-    font_face_set::context_hook(scope, is_worker);
-    if !is_worker {
-        rtc_events_stats::context_hook(scope);
-    }
-}
-
-/// Install only `Document.prototype.fonts` / `self.fonts` accessors (and
-/// child-realm hook) without eagerly building the 37 Fonts/Media/WebRTC
-/// templates.
-pub(crate) fn install_accessors_only(scope: &mut v8::PinScope, is_worker: bool) {
-    font_face_set::install_fonts_accessors(scope, is_worker);
-    WebIdlStore::register_context_hook(scope, fonts_accessor_only_hook);
-}
-
-fn fonts_accessor_only_hook(scope: &mut v8::PinScope) {
-    let is_worker = is_worker_realm(scope);
-    font_face_set::install_fonts_accessors(scope, is_worker);
 }
 
 /// Install all Wave 7 Fonts, Media & WebRTC interfaces (`InterfaceId 200..=236`)
@@ -232,10 +210,8 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
         rtc_peer::install(scope);
     }
 
-    if !WebIdlStore::is_suppressing_global_define(scope) {
-        font_face_set::install_fonts_accessors(scope, is_worker);
-        WebIdlStore::register_context_hook(scope, media_rtc_context_hook);
-    }
+    font_face_set::install_fonts_accessors(scope, is_worker);
+    WebIdlStore::register_context_hook(scope, media_rtc_context_hook);
 }
 
 /// Wire `Document.prototype.fonts`, `Navigator.prototype.{mediaDevices,
@@ -254,18 +230,10 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     if is_worker_realm(scope) {
         return;
     }
-    let lazy_managed = crate::js_runtime::webidl::lazy::is_group_managed(
-        scope,
-        crate::js_runtime::webidl::lazy::LazyGroup::MediaRtc,
-    );
     let global = scope.get_current_context().global(scope);
     if is_secure {
-        if !lazy_managed {
-            for id in [InterfaceId::MediaDevices, InterfaceId::MediaDeviceInfo] {
-                if let Some(ctor) = WebIdlStore::get_constructor(scope, id) {
-                    define_on_global(scope, id.name(), ctor.into());
-                }
-            }
+        for id in [InterfaceId::MediaDevices, InterfaceId::MediaDeviceInfo] {
+            install_template_on_global(scope, id);
         }
         if let Some(nav_proto) = find_navigator_proto(scope, "Navigator") {
             clear_own_navigator_prop(scope, "mediaDevices");
@@ -278,11 +246,9 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
             );
         }
     } else {
-        if !lazy_managed {
-            for name in ["MediaDevices", "MediaDeviceInfo"] {
-                if let Some(k) = v8_str(scope, name) {
-                    let _ = global.delete(scope, k.into());
-                }
+        for name in ["MediaDevices", "MediaDeviceInfo"] {
+            if let Some(k) = v8_str(scope, name) {
+                let _ = global.delete(scope, k.into());
             }
         }
         clear_own_navigator_prop(scope, "mediaDevices");
@@ -305,7 +271,4 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     delete_private(scope, global, media_capabilities::PRIV_NAV_MEDIA_CAPS);
     let is_worker = is_worker_realm(scope);
     attach_navigator_accessors(scope, is_worker);
-    if !is_worker {
-        apply_secure_context(scope, read_is_secure_context(scope));
-    }
 }

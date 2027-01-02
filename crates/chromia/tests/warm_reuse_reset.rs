@@ -14,6 +14,9 @@
 //! that still resolves, is a listener/global that is still retained.
 
 use chromia::Page;
+use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
+use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::stealth::StealthProfile;
 
 const BLANK: &str = "<html><head></head><body></body></html>";
@@ -344,4 +347,74 @@ async fn reset_is_idempotent_across_many_reuses() {
             "listener from reuse #{i} survived"
         );
     }
+}
+
+/// A pooled page starts at `about:blank`, which is no secure context. What it
+/// shows to scripts has to follow the address, in both directions.
+#[tokio::test]
+async fn a_secure_context_goes_with_the_address() {
+    const SECURE: &str = "[
+        isSecureContext, 'caches' in window, 'subtle' in Crypto.prototype,
+        'ClipboardItem' in window, 'WebTransport' in window, 'GPUDevice' in window,
+        'serviceWorker' in navigator, 'mediaDevices' in navigator,
+    ].join()";
+    let mut page = Page::from_html(BLANK, None::<StealthProfile>)
+        .await
+        .unwrap();
+    let insecure = page.evaluate(SECURE).unwrap();
+    assert_eq!(insecure, ["false"; 8].join(","));
+    for (address, expected) in [
+        ("https://a.test/", "true"),
+        ("https://b.test/", "true"),
+        ("http://a.test/", "false"),
+        ("http://localhost/", "true"),
+    ] {
+        page.reset_for_reuse();
+        page.reload_html(BLANK, address);
+        let now = page.evaluate(SECURE).unwrap();
+        assert_eq!(now, [expected; 8].join(","), "{address}");
+    }
+    // One module adds the methods to the interface of another.
+    let methods = "Object.keys(StorageBucketManager.prototype).sort().join()";
+    assert_eq!(page.evaluate(methods).unwrap(), "delete,keys,open");
+}
+
+/// An init script runs once, when the page is created. What it has made of an
+/// interface stays for all the documents of the page.
+#[tokio::test]
+async fn interfaces_changed_by_an_init_script_survive_a_reset() {
+    let init = "window.WebSocket = class extends WebSocket { static patched = 1 };
+                window.RTCPeerConnection = undefined;
+                delete window.WebTransport;
+                window.LanguageModel = window.CacheStorage = function mine() {};
+                Object.defineProperty(navigator, 'mediaDevices', { value: 'mine' });";
+    let options = BrowserRuntimeOptions {
+        init_scripts: vec![init.into()],
+        ..Default::default()
+    };
+    let mut runtime = BrowserJsRuntime::with_options(Dom::new(), options);
+    runtime.mark_globals_baseline();
+    runtime.remove_page_globals();
+    runtime.reset_webidl_for_reuse();
+    let found = runtime
+        .execute_script(
+            "[WebSocket.patched, typeof RTCPeerConnection, typeof WebTransport,
+              LanguageModel.name, CacheStorage.name, navigator.mediaDevices].join()",
+            None,
+        )
+        .unwrap();
+    assert_eq!(found, "1,undefined,undefined,mine,mine,mine");
+}
+
+/// Showing the content again is no new page: an init script does not run again.
+#[tokio::test]
+async fn interfaces_stay_as_they_are_on_the_same_site() {
+    let mut page = Page::from_html_with_url(BLANK, "https://a.test/", None::<StealthProfile>)
+        .await
+        .unwrap();
+    let change = "delete window.WebTransport; window.LanguageModel = function mine() {};";
+    page.evaluate(change).unwrap();
+    page.reload_html(BLANK, "https://a.test/");
+    let found = "[typeof WebTransport, LanguageModel.name].join()";
+    assert_eq!(page.evaluate(found).unwrap(), "undefined,mine");
 }

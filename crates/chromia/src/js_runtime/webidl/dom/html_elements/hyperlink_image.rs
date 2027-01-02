@@ -9,17 +9,17 @@
 
 use crate::dom::NodeId;
 use crate::dom::node::QualName;
-use crate::js_runtime::webidl::builder::reflect::{parse_html_u32, resolve_reflected_url};
+use crate::js_runtime::webidl::builder::reflect::parse_html_u32;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, define_on_global, make_resolved_promise, require_construct_call,
-    to_rust_string, v8_str,
+    InterfaceBuilder, ReflectAttr, define_lazy_on_global, make_resolved_promise, named_constructor,
+    require_construct_call, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, get_attr, replace_children_with_text, with_dom, with_dom_mut,
-};
+use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, get_attr, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::html_element::computed_bounding_rect;
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
+use crate::js_runtime::webidl::navigation::{address_in_attribute, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -28,12 +28,8 @@ use deno_core::v8;
 // ---------------------------------------------------------------------------
 
 fn parsed_link_url(scope: &mut v8::PinScope, id: u32) -> Option<url::Url> {
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "href")).flatten()?;
-    let resolved = resolve_reflected_url(scope, &raw);
-    if resolved.is_empty() {
-        return None;
-    }
-    url::Url::parse(&resolved).ok()
+    let written = with_dom(scope, |dom| get_attr(dom, id, "href")).flatten()?;
+    resolve_url(scope, &written)
 }
 
 fn link_get_href<'s>(
@@ -44,11 +40,8 @@ fn link_get_href<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "href"))
-        .flatten()
-        .unwrap_or_default();
-    let resolved = resolve_reflected_url(scope, &raw);
-    if let Some(s) = v8_str(scope, &resolved) {
+    let address = address_in_attribute(scope, id, "href");
+    if let Some(s) = v8_str(scope, &address) {
         rv.set(s.into());
     }
 }
@@ -471,7 +464,7 @@ fn anchor_set_text<'s>(
     let Some(txt) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    replace_children_with_text(scope, id, txt);
+    set_text(scope, id, txt);
 }
 
 fn attach_hyperlink_utils<'s, 'p, 'i>(
@@ -552,11 +545,12 @@ fn img_get_current_src<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "src"))
-        .flatten()
-        .unwrap_or_default();
-    let resolved = resolve_reflected_url(scope, &raw);
-    if let Some(s) = v8_str(scope, &resolved) {
+    let src = with_dom(scope, |dom| get_attr(dom, id, "src")).flatten();
+    let address = match src.as_deref().unwrap_or_default().trim() {
+        "" => String::new(),
+        _ => address_in_attribute(scope, id, "src"),
+    };
+    if let Some(s) = v8_str(scope, &address) {
         rv.set(s.into());
     }
 }
@@ -672,30 +666,21 @@ fn image_named_ctor<'s>(
 
 /// Install the named `Image` constructor in the current Window context
 /// (`Image.prototype === HTMLImageElement.prototype`, `Image !== HTMLImageElement`).
+fn image_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let id = InterfaceId::HtmlImageElement;
+    if let Some(image) = named_constructor(scope, &args, "Image", id, image_named_ctor) {
+        rv.set(image.into());
+    }
+}
+
 pub(super) fn install_image_named_ctor(scope: &mut v8::PinScope) {
-    let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::HtmlImageElement) else {
-        return;
-    };
-    let Some(ctor) = v8::Function::builder(image_named_ctor)
-        .length(0)
-        .build(scope)
-    else {
-        return;
-    };
-    if let Some(name) = v8_str(scope, "Image") {
-        ctor.set_name(name);
-    }
-    if let Some(pk) = v8_str(scope, "prototype") {
-        let _ = ctor.define_own_property(
-            scope,
-            pk.into(),
-            proto.into(),
-            v8::PropertyAttribute::READ_ONLY
-                | v8::PropertyAttribute::DONT_ENUM
-                | v8::PropertyAttribute::DONT_DELETE,
-        );
-    }
-    define_on_global(scope, "Image", ctor.into());
+    let none = v8::undefined(scope).into();
+    define_lazy_on_global(scope, "Image", image_getter, none);
 }
 
 /// Register native `HTMLAnchorElement`, `HTMLAreaElement`, `HTMLImageElement`,
@@ -772,7 +757,6 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("decode", img_decode, 0)
         .finish();
 
-    super::image_load::install(scope);
     install_image_named_ctor(scope);
     WebIdlStore::register_context_hook(scope, install_image_named_ctor);
 }

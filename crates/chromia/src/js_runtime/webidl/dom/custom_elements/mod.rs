@@ -7,13 +7,14 @@
 //! lives in `v8::Private` slots on V8 objects so V8's GC collects cycles cleanly
 //! across navigations, warm reuse, scoped registries, and child iframe realms.
 
-pub mod lifecycle;
+mod construct;
+pub(crate) mod lifecycle;
+pub(crate) mod reactions;
 
-pub(crate) use lifecycle::construct_html_element;
+pub(crate) use construct::{construct_html_element, create};
 
 use super::tag_dispatch::is_potential_custom_element_name;
-use super::wrapper::try_node_id;
-use crate::dom::NodeId;
+use super::wrapper::{document_of_window, try_node_id};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, try_get_opt_string, try_get_prop, v8_str,
@@ -32,13 +33,13 @@ pub(super) const PRIV_DEF_NAME: &str = "__bo_ce_def_name__";
 pub(super) const PRIV_DEF_CTOR: &str = "__bo_ce_def_ctor__";
 pub(super) const PRIV_DEF_PROTO: &str = "__bo_ce_def_proto__";
 pub(super) const PRIV_DEF_CONNECTED: &str = "__bo_ce_def_connected__";
+pub(super) const PRIV_DEF_MOVED: &str = "__bo_ce_def_moved__";
 pub(super) const PRIV_DEF_DISCONNECTED: &str = "__bo_ce_def_disconnected__";
 pub(super) const PRIV_DEF_ADOPTED: &str = "__bo_ce_def_adopted__";
 pub(super) const PRIV_DEF_ATTR_CHANGED: &str = "__bo_ce_def_attr_changed__";
 pub(super) const PRIV_DEF_OBSERVED: &str = "__bo_ce_def_observed__";
 pub(super) const PRIV_DEF_STACK: &str = "__bo_ce_def_stack__";
 
-pub(super) const PRIV_CE_UPGRADED: &str = "__bo_ce_upgraded__";
 pub(super) const PRIV_CE_DEF: &str = "__bo_ce_def__";
 const PRIV_PEND_PROMISE: &str = "__bo_ce_pend_promise__";
 const PRIV_PEND_RESOLVE: &str = "__bo_ce_pend_resolve__";
@@ -350,6 +351,9 @@ fn cer_define<'s>(
     let Some(cb_disc) = read_opt_lifecycle(scope, proto, "disconnectedCallback") else {
         return;
     };
+    let Some(cb_move) = read_opt_lifecycle(scope, proto, "connectedMoveCallback") else {
+        return;
+    };
     let Some(cb_adop) = read_opt_lifecycle(scope, proto, "adoptedCallback") else {
         return;
     };
@@ -375,6 +379,9 @@ fn cer_define<'s>(
     if let Some(f) = cb_disc {
         set_private(scope, def, PRIV_DEF_DISCONNECTED, f.into());
     }
+    if let Some(f) = cb_move {
+        set_private(scope, def, PRIV_DEF_MOVED, f.into());
+    }
     if let Some(f) = cb_adop {
         set_private(scope, def, PRIV_DEF_ADOPTED, f.into());
     }
@@ -387,9 +394,11 @@ fn cer_define<'s>(
 
     let _ = by_name.set(scope, name_v.into(), def.into());
     let _ = by_ctor.set(scope, ctor.into(), def.into());
+    reactions::prepare(scope);
 
     if get_private(scope, reg, PRIV_CER_IS_GLOBAL).is_some_and(|v| v.is_true()) {
-        lifecycle::upgrade_subtree(scope, reg, NodeId::DOCUMENT.to_raw(), Some(&name));
+        let document = document_of_window(scope);
+        lifecycle::upgrade_subtree(scope, reg, document, Some(&name));
     }
 
     if let Some(pending) = get_map(scope, reg, PRIV_CER_PENDING)

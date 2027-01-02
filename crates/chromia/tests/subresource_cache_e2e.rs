@@ -1,7 +1,7 @@
 //! C1 offline E2E integration tests for the per-instance cross-tab
 //! `SubresourceCache`:
 //! - 2-tab static (`<script src>`, `<link rel="stylesheet">`) + dynamic
-//!   (`op_fetch_resource_async`) immutable/`max-age` cache hits (`cache_hits >= 4`,
+//!   (`fetch_ext::Resource`) immutable/`max-age` cache hits (`cache_hits >= 4`,
 //!   strictly 1 upstream hit), `CaptureRule` recording on cache hits, zero-footprint
 //!   stealth, and strict cross-instance isolation (Instance B gets 0 hits).
 //! - `disable_subresource_cache: true` disables caching per instance.

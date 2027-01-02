@@ -1,7 +1,7 @@
 //! Native V8 WICG `CookieChangeEvent` interface (`[Exposed=Window, SecureContext]`)
 //! and shared cookie jar / `__jsCookies` serialization helpers for `CookieStore`.
 
-use crate::js_runtime::extensions::fetch_ext::fetch_client;
+use crate::js_runtime::extensions::fetch_ext::{client_of, with_client_of};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string,
     try_get_opt_bool, try_get_prop, v8_str,
@@ -9,8 +9,11 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::events::{
     EventExtra, EventState, current_timestamp, dispatch_event_on,
 };
+use crate::js_runtime::webidl::navigation::current_href;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::v8;
+use crate::net::HttpClient;
+use crate::net::lock::lock;
+use deno_core::{JsRuntime, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 use url::Url;
@@ -31,27 +34,19 @@ pub(super) struct CookieItem {
     pub partitioned: bool,
 }
 
-pub(super) fn current_page_url(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|loc| get_prop(scope, loc, "href"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default()
-}
-
 pub(super) fn read_all_cookies(scope: &mut v8::PinScope) -> Vec<CookieItem> {
     let mut items: Vec<CookieItem> = Vec::new();
-    let url_str = current_page_url(scope);
+    let url_str = current_href(scope);
     let parsed_url = Url::parse(&url_str).ok();
     let default_secure = parsed_url
         .as_ref()
         .is_some_and(|u| u.scheme().eq_ignore_ascii_case("https"));
 
-    if let (Some(client), Some(parsed)) = (fetch_client(), &parsed_url)
-        && let Ok(jar) = client.cookies().try_lock()
-        && let Some(raw) = jar.js_cookies_for(parsed)
-    {
+    let cookies = parsed_url.as_ref().and_then(|url| {
+        let cookies_of = |client: &HttpClient| lock(&client.cookies()).js_cookies_for(url);
+        with_client_of(&JsRuntime::op_state_from(scope).borrow(), cookies_of)?
+    });
+    if let (Some(raw), Some(parsed)) = (cookies, &parsed_url) {
         for pair in raw.split(';') {
             let trimmed = pair.trim();
             if trimmed.is_empty() {
@@ -151,14 +146,15 @@ pub(super) fn cookie_item_to_v8<'s>(
 }
 
 pub(super) fn persist_cookie_to_net(scope: &mut v8::PinScope, raw_set_cookie: &str) {
-    let url = current_page_url(scope);
+    let url = current_href(scope);
     if !url.is_empty()
         && url != "about:blank"
-        && let (Some(client), Ok(parsed)) = (fetch_client(), Url::parse(&url))
+        && let Some(client) = client_of(&JsRuntime::op_state_from(scope).borrow())
+        && let Ok(parsed) = Url::parse(&url)
     {
-        let _ = client.set_cookie_str_sync(&parsed, raw_set_cookie);
+        client.set_cookie_str_sync(&parsed, raw_set_cookie);
         if !client.is_isolated() {
-            let _ = crate::net::set_shared_cookie_sync(&parsed, raw_set_cookie);
+            crate::net::set_shared_cookie_sync(&parsed, raw_set_cookie);
         }
     }
 }

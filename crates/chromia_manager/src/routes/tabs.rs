@@ -4,9 +4,9 @@
 
 use crate::AppState;
 use crate::error::{ApiError, ApiJson};
-use crate::routes::DEFAULT_MAX_ITERATIONS;
 use crate::routes::instances::{
-    build_spa_wait_options, resolve_eval_timeout, resolve_nav_timeout, validate_http_url,
+    build_spa_wait_options, read_navigate_request, resolve_eval_timeout, resolve_nav_timeout,
+    validate_http_url,
 };
 use crate::types::{
     CloseTabResponse, CreateTabApiRequest, EvaluateRequest, EvaluateResponse, NavigateRequest,
@@ -136,30 +136,10 @@ pub async fn navigate_tab_impl(
     tab_id: &str,
     req: NavigateRequest,
 ) -> Result<NavigateResponse, ApiError> {
-    let url = req.url.trim();
-    validate_http_url(url, "invalid_url")?;
-    let max_iterations = match req.max_iterations {
-        Some(0) => {
-            return Err(ApiError::bad_request(
-                "invalid_max_iterations",
-                "max_iterations must be at least 1",
-            ));
-        }
-        Some(n) => n,
-        None => DEFAULT_MAX_ITERATIONS,
-    };
-
-    let timeout = resolve_nav_timeout(req.timeout_ms, state.config.default_nav_timeout_ms)?;
-    let wait_opts = build_spa_wait_options(
-        req.wait_for_selector,
-        req.wait_for_function,
-        req.wait_for_network_idle_ms,
-        req.network_idle_max_inflight,
-    )?;
-
+    let (url, options) = read_navigate_request(state, req)?;
     let snap = state
         .instances
-        .tab_navigate_with_options(instance_id, tab_id, url, max_iterations, timeout, wait_opts)
+        .tab_navigate_with_options(instance_id, tab_id, &url, options)
         .await?;
     Ok(NavigateResponse::from(snap))
 }

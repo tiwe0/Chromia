@@ -179,7 +179,9 @@
         "wait_for_selector": { "type": ["string", "null"] },
         "wait_for_function": { "type": ["string", "null"] },
         "wait_for_network_idle_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 30000 },
-        "network_idle_max_inflight": { "type": ["integer", "null"], "minimum": 0 }
+        "network_idle_max_inflight": { "type": ["integer", "null"], "minimum": 0 },
+        "include_html": { "type": "boolean", "default": true },
+        "include_text": { "type": "boolean", "default": true }
       }
     },
     "EvaluateFields": {

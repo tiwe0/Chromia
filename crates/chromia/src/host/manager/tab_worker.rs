@@ -5,6 +5,7 @@
 //! `tokio::select!` awaiting either a host [`TabCmd`], shutdown signal, or a
 //! race-free [`TabInbox::wait_for_event`] wake when another tab dispatches a
 //! `StorageEvent`, `BroadcastChannel` message, or `WindowProxy.postMessage`.
+//! After two seconds without one, it gives back memory once.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,21 +14,22 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use crate::host::manager::nav_error::classify_nav_error;
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
 use crate::host::manager::tab_worker_cdp::{
-    CdpNavArgs, CdpTabState, CdpWorkerEnv, build_html_page, handle_tab_cdp_cmd,
-    navigate_with_init_scripts, poll_pending_cdp_evals,
+    CdpTabState, CdpWorkerEnv, handle_tab_cdp_cmd, poll_pending_cdp_evals,
 };
 use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::manager::tab_worker_locator::handle_tab_locator_or_extract_cmd;
-use crate::host::{HostError, PageSnapshot};
+use crate::host::manager::types::NavigateOptions;
+use crate::host::{Contents, HostError, PageSnapshot, close_without_memory, idle};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
 use crate::page_spa::SpaWaitOptions;
 use crate::stealth::StealthProfile;
-use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox};
+use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox, TabNavOptions};
 
 /// Maximum zero-sleep microtask + cross-tab flush rounds after a completed
 /// host command or incoming cross-tab wake. Bounds self-ping-pong loops while
@@ -42,6 +44,9 @@ const MAX_POST_CMD_FLUSH_ROUNDS: usize = 8;
 /// aborted mid-teardown. Pre-commit hangs abort immediately with zero grace.
 const POST_COMMIT_TIMEOUT_GRACE: Duration = Duration::from_millis(350);
 
+/// What a tab shows before it has gone anywhere.
+pub(super) const BLANK_PAGE: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
+
 /// Main event loop for a single tab's dedicated V8 OS thread.
 pub(super) fn tab_thread_loop(
     profile: StealthProfile,
@@ -55,10 +60,7 @@ pub(super) fn tab_thread_loop(
     // Ensure thread-local fetch client is installed before any Page exists.
     crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build tab Tokio runtime");
+    let rt = crate::event_loop::runtime_of_thread().expect("failed to build tab Tokio runtime");
     let local = tokio::task::LocalSet::new();
 
     // Heap-box the outer loop future so its state machine lives on the heap.
@@ -69,14 +71,19 @@ pub(super) fn tab_thread_loop(
         &rt,
         Box::pin(async move {
             let mut current: Option<crate::Page> = None;
+            let mut is_clean = true;
             let mut cdp_state = CdpTabState::default();
 
             'outer: loop {
                 if shutdown.is_signaled() || inbox.is_closed() {
                     break 'outer;
                 }
+                if close_without_memory(&mut current) {
+                    clear_tab_meta(&meta, &binding);
+                    cdp_state.on_page_crashed();
+                }
 
-                let has_pending_cdp = cdp_state.has_pending_evals();
+                let is_cdp_waiting = cdp_state.is_waiting(current.as_mut());
                 let cmd = tokio::select! {
                     biased;
                     _ = shutdown.wait() => break 'outer,
@@ -84,7 +91,7 @@ pub(super) fn tab_thread_loop(
                         Some(cmd) => cmd,
                         None => break 'outer,
                     },
-                    _ = tokio::time::sleep(Duration::from_millis(10)), if has_pending_cdp => {
+                    _ = tokio::time::sleep(Duration::from_millis(10)), if is_cdp_waiting => {
                         let env = CdpWorkerEnv {
                             profile: &profile,
                             client: &client,
@@ -103,17 +110,30 @@ pub(super) fn tab_thread_loop(
                         if let Some(page) = current.as_mut() {
                             pump_cross_tab_events(page, &meta, &binding).await;
                         }
+                        is_clean = false;
+                        continue 'outer;
+                    }
+                    _ = tokio::time::sleep(idle::patience()), if !is_clean => {
+                        if let Some(page) = current.as_mut() {
+                            idle::clean_up(page);
+                        }
+                        is_clean = true;
                         continue 'outer;
                     }
                 };
+                is_clean = false;
 
                 match cmd {
                     TabCmd::Shutdown => break 'outer,
                     TabCmd::Navigate {
                         url,
-                        max_iter,
-                        timeout,
-                        wait,
+                        options:
+                            NavigateOptions {
+                                max_iterations,
+                                timeout,
+                                wait,
+                                contents,
+                            },
                         mut reply,
                     } => {
                         if reply.as_ref().is_some_and(|r| r.is_closed()) {
@@ -148,7 +168,7 @@ pub(super) fn tab_thread_loop(
                             profile: cdp_state.effective_profile(&profile),
                             client: client.clone(),
                             binding: binding.clone(),
-                            max_iter,
+                            max_iter: max_iterations,
                             timeout,
                             wait,
                             before_commit,
@@ -226,7 +246,7 @@ pub(super) fn tab_thread_loop(
                                         // and `/tabs` stay inspectable on the partial render.
                                         pump_cross_tab_events(&mut outcome.page, &meta, &binding).await;
                                         cdp_state.on_page_committed(&mut outcome.page);
-                                        let snap = snapshot_and_record(&mut outcome.page, &meta, &binding);
+                                        let snap = snapshot_and_record(&mut outcome.page, contents, &meta, &binding);
                                         current = Some(outcome.page);
 
                                         if let Some(wait_err) = outcome.wait_error {
@@ -299,7 +319,7 @@ pub(super) fn tab_thread_loop(
                                 Ok(Ok(mut page)) => {
                                     pump_cross_tab_events(&mut page, &meta, &binding).await;
                                     cdp_state.on_page_committed(&mut page);
-                                    let snap = snapshot_and_record(&mut page, &meta, &binding);
+                                    let snap = snapshot_and_record(&mut page, Contents::ALL, &meta, &binding);
                                     current = Some(page);
                                     Ok(snap)
                                 }
@@ -329,9 +349,7 @@ pub(super) fn tab_thread_loop(
                         sync_http_cookies(page, &client).await;
                         pump_cross_tab_events(page, &meta, &binding).await;
                         if !await_promise && timeout.is_none() {
-                            let out = page
-                                .evaluate(&js)
-                                .map_err(|e| HostError::Engine(e.to_string()));
+                            let out = page.evaluate(&js).map_err(HostError::of_evaluate);
                             if out.is_ok() && !shutdown.is_signaled() && !inbox.is_closed() {
                                 flush_post_command(page, &meta, &binding).await;
                             }
@@ -351,14 +369,9 @@ pub(super) fn tab_thread_loop(
                                     biased;
                                     _ = shutdown.wait() => EvalSelect::Shutdown,
                                     _ = reply.closed() => EvalSelect::CallerClosed,
-                                    res = &mut eval_fut => EvalSelect::Done(res.map_err(|e| {
-                                        let msg = e.to_string();
-                                        if crate::is_eval_timeout_error(&msg) {
-                                            HostError::EvaluateTimeout(msg)
-                                        } else {
-                                            HostError::Engine(msg)
-                                        }
-                                    })),
+                                    res = &mut eval_fut => {
+                                        EvalSelect::Done(res.map_err(HostError::of_evaluate))
+                                    }
                                 }
                             };
                             match outcome {
@@ -463,7 +476,7 @@ pub(super) fn tab_thread_loop(
                         let res = match current.as_mut() {
                             Some(page) => {
                                 pump_cross_tab_events(page, &meta, &binding).await;
-                                Ok(snapshot_and_record(page, &meta, &binding))
+                                Ok(snapshot_and_record(page, Contents::ALL, &meta, &binding))
                             }
                             None => Err(HostError::NoPage),
                         };
@@ -495,6 +508,7 @@ pub(super) fn tab_thread_loop(
             // Explicitly cancel pending CDP evals and drop the Page inside the V8 thread.
             cdp_state.abort_pending_evals(current.as_mut(), HostError::Cancelled);
             drop(current.take());
+            crate::js_runtime::extensions::websocket_ext::say_goodbye().await;
         }),
     );
 }
@@ -527,18 +541,21 @@ fn spawn_nav_task(
             before_commit,
             init_scripts,
         } = args;
-        navigate_with_init_scripts(CdpNavArgs {
-            url,
+        crate::Page::navigate_with_tab_context_with_options(
+            &url,
             profile,
             client,
             binding,
-            max_iter,
-            timeout,
-            wait,
-            before_commit,
-            init_scripts,
-        })
+            TabNavOptions {
+                max_iterations: max_iter,
+                nav_budget: timeout,
+                wait_opts: wait.as_ref(),
+                before_commit: Some(before_commit),
+                init_scripts,
+            },
+        )
         .await
+        .map_err(|e| e.to_string())
     })
 }
 
@@ -551,32 +568,21 @@ fn spawn_blank_task(
     init_scripts: Vec<String>,
 ) -> tokio::task::JoinHandle<Result<crate::Page, String>> {
     tokio::task::spawn_local(async move {
-        if init_scripts.is_empty() {
-            crate::Page::from_html_with_tab_context(
-                "<!DOCTYPE html><html><head></head><body></body></html>",
-                &url,
-                Some(profile),
-                Some(client),
-                binding,
-            )
-            .await
-            .map_err(|e| e.to_string())
-        } else {
-            build_html_page(
-                "<!DOCTYPE html><html><head></head><body></body></html>",
-                &url,
-                profile,
-                client,
-                binding,
-                init_scripts,
-            )
-            .await
-        }
+        crate::Page::from_html_in_tab(
+            BLANK_PAGE,
+            &url,
+            Some(profile),
+            Some(client),
+            binding,
+            init_scripts,
+        )
+        .await
+        .map_err(|e| e.to_string())
     })
 }
 
 pub(super) async fn sync_http_cookies(page: &mut crate::Page, client: &HttpClient) {
-    let url = page.url().to_string();
+    let url = page.url();
     if url.starts_with("http://") || url.starts_with("https://") {
         crate::page_persistence::sync_js_cookies_from_client(page.event_loop(), client, &url).await;
     }
@@ -624,18 +630,11 @@ pub(super) async fn pump_cross_tab_events(
 
 fn snapshot_and_record(
     page: &mut crate::Page,
+    contents: Contents,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) -> PageSnapshot {
-    let verdict = page.challenge_verdict();
-    let snap = PageSnapshot {
-        url: page.url().to_string(),
-        title: page.title(),
-        html: page.content(),
-        text: page.text_content(),
-        verdict: verdict.as_str().to_string(),
-        is_challenge: verdict.is_challenge(),
-    };
+    let snap = PageSnapshot::of(page, contents);
     binding
         .context
         .update_tab_location(&binding.tab_id, &snap.url);
@@ -653,7 +652,7 @@ pub(super) fn refresh_live_meta(
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) {
-    let url = page.url().to_string();
+    let url = page.url();
     let title = page.title();
     binding.context.update_tab_location(&binding.tab_id, &url);
     let mut guard = meta.write().unwrap_or_else(|e| e.into_inner());
@@ -669,99 +668,20 @@ fn clear_tab_meta(meta: &RwLock<TabMetaSnapshot>, binding: &TabContextBinding) {
     guard.verdict = None;
 }
 
-/// Preserve tab metadata and thread-local document URL if a previously
-/// committed `Page` survived a pre-commit navigation failure/timeout; clear
-/// metadata only when no `Page` is installed.
+/// Preserve tab metadata if a previously committed `Page` survived a
+/// pre-commit navigation failure/timeout; clear it only when no `Page` is
+/// installed.
 fn reconcile_preserved_state(
     current: Option<&crate::Page>,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) {
     if let Some(prev) = current {
-        let url = prev.url().to_string();
-        crate::js_runtime::module_loader::set_document_url(&url);
-        binding.context.update_tab_location(&binding.tab_id, &url);
+        binding
+            .context
+            .update_tab_location(&binding.tab_id, &prev.url());
     } else {
         clear_tab_meta(meta, binding);
-    }
-}
-
-fn classify_nav_error(
-    safe_url: &str,
-    timeout: Option<Duration>,
-    elapsed: Duration,
-    err_msg: String,
-) -> Result<PageSnapshot, HostError> {
-    if let Some(limit) = timeout {
-        if elapsed >= limit || is_budget_timeout_error(&err_msg) {
-            return Err(HostError::Timeout(format_nav_timeout_message(
-                safe_url,
-                Some(limit),
-                &err_msg,
-            )));
-        }
-        return Err(HostError::Engine(err_msg));
-    }
-    if is_budget_timeout_error(&err_msg) {
-        Err(HostError::Timeout(format_nav_timeout_message(
-            safe_url, None, &err_msg,
-        )))
-    } else {
-        Err(HostError::Engine(err_msg))
-    }
-}
-
-/// Format a single-layer, non-nested navigation timeout message so `"timed out"`
-/// never repeats (e.g. `navigation to <url> timed out after 15000ms: <reason>`).
-fn format_nav_timeout_message(safe_url: &str, limit: Option<Duration>, err_msg: &str) -> String {
-    let prefix = match limit {
-        Some(d) => format!(
-            "navigation to {safe_url} timed out after {}ms",
-            d.as_millis()
-        ),
-        None => format!("navigation to {safe_url} timed out"),
-    };
-    match extract_timeout_detail(err_msg) {
-        Some(detail) => format!("{prefix}: {detail}"),
-        None => prefix,
-    }
-}
-
-/// Strip redundant inner `"navigation timed out after <N>ms"` /
-/// `"navigation budget exhausted (<N>ms)"` wrappers from an engine error message,
-/// returning only the concise underlying reason when present.
-fn extract_timeout_detail(err_msg: &str) -> Option<&str> {
-    let trimmed = err_msg.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = if lower.starts_with("navigation timed out after ") {
-        let after = &trimmed["navigation timed out after ".len()..];
-        after.find("ms").map(|idx| &after[idx + 2..]).unwrap_or("")
-    } else if lower.starts_with("navigation budget exhausted") {
-        let after = &trimmed["navigation budget exhausted".len()..];
-        if let Some(s) = after.trim_start().strip_prefix('(') {
-            s.find(')').map(|idx| &s[idx + 1..]).unwrap_or("")
-        } else {
-            after
-        }
-    } else if lower.contains("timed out") {
-        return None;
-    } else {
-        return Some(trimmed);
-    };
-
-    let detail = rest.trim().trim_start_matches(':').trim();
-    let detail = detail
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(detail)
-        .trim();
-    if detail.is_empty() || detail.to_ascii_lowercase().contains("timed out") {
-        None
-    } else {
-        Some(detail)
     }
 }
 
@@ -778,15 +698,3 @@ async fn sleep_until_timeout(timeout: Option<Duration>) {
         None => std::future::pending::<()>().await,
     }
 }
-
-/// Returns `true` when an inner navigation error originated from an explicit
-/// navigation budget timeout (even if Tokio's 1 ms timer wheel fired slightly
-/// before `started_at.elapsed() >= limit`).
-fn is_budget_timeout_error(err_msg: &str) -> bool {
-    let lower = err_msg.to_ascii_lowercase();
-    lower.contains("navigation timed out") || lower.contains("navigation budget exhausted")
-}
-
-#[cfg(test)]
-#[path = "tab_worker_tests.rs"]
-mod tests;

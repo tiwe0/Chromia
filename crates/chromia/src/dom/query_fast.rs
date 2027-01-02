@@ -2,23 +2,115 @@
 //! `getElementsByClassName`, `querySelector`, `querySelectorAll`) and strict
 //! ASCII simple-selector fast-path classification backed by [`DomQueryIndex`].
 
-use std::collections::HashSet;
-
-use super::{DomQueryIndex, WALK_LIMIT, elem_has_class_ascii};
+use super::{DomQueryIndex, has_class, id_of, tag_of};
 use crate::css_selectors::ast::{Component, SimpleSelector};
-use crate::css_selectors::{matches_any, matches_selector, parse_selector_list};
+use crate::css_selectors::{Selector, SelectorList, matches_any, parse_selector_list};
 use crate::dom::arena::Dom;
 use crate::dom::element::{DomElement, ScopeMode};
-use crate::dom::node::{Node, NodeData, NodeId};
+use crate::dom::node::{ElementData, NodeData, NodeId};
 use crate::layout::fast_hash::split_ascii_whitespace;
+use crate::v8_deadline::Patience;
+use std::borrow::Cow;
+use std::cell::RefMut;
 
-enum FastSelector<'a> {
-    Id(&'a str),
-    Class(&'a str),
-    Tag(&'a str),
-    TagClass(&'a str, &'a str),
-    TagId(&'a str, &'a str),
-    Classes(Vec<&'a str>),
+/// What an element must have: the parts of a selector like `a.b.c#d`.
+#[derive(Default)]
+struct Wanted<'a> {
+    /// In small letters.
+    tag: Option<Cow<'a, str>>,
+    id: Option<&'a str>,
+    classes: Vec<&'a str>,
+}
+
+impl<'a> Wanted<'a> {
+    fn tag(name: &'a str) -> Self {
+        let tag = match name.bytes().any(|b| b.is_ascii_uppercase()) {
+            true => Cow::Owned(name.to_ascii_lowercase()),
+            false => Cow::Borrowed(name),
+        };
+        Self {
+            tag: Some(tag),
+            ..Self::default()
+        }
+    }
+
+    /// The parts of `selector` if it is as simple as `a`, `#b`, `.c` or `a.b.c`.
+    fn parse(selector: &'a str) -> Option<Self> {
+        let selector = selector.trim_matches([' ', '\t', '\n', '\x0c', '\r']);
+        let end = selector.find(['#', '.']).unwrap_or(selector.len());
+        let (tag, mut rest) = selector.split_at(end);
+        let mut wanted = match tag {
+            "" if !rest.is_empty() => Self::default(),
+            _ => Self::tag(is_simple_css_ident(tag).then_some(tag)?),
+        };
+        while !rest.is_empty() {
+            let end = rest[1..].find(['#', '.']).map_or(rest.len(), |i| i + 1);
+            let name = is_simple_css_ident(&rest[1..end]).then_some(&rest[1..end])?;
+            match (rest.as_bytes()[0], wanted.id) {
+                (b'.', _) => wanted.classes.push(name),
+                (_, None) => wanted.id = Some(name),
+                (_, Some(_)) => return None,
+            }
+            rest = &rest[end..];
+        }
+        Some(wanted)
+    }
+
+    /// The parts of the last compound of `selector`, where nothing else may
+    /// stand for it.
+    fn subject(selector: &'a Selector) -> Self {
+        let mut wanted = Self::default();
+        for component in selector.components() {
+            match component {
+                Component::Simple(SimpleSelector::Type(tag)) => {
+                    wanted.tag = Self::tag(tag).tag;
+                }
+                Component::Simple(SimpleSelector::Id(id)) => wanted.id = Some(id),
+                Component::Simple(SimpleSelector::Class(class)) => wanted.classes.push(class),
+                Component::Simple(_) => {}
+                Component::Combinator(_) => break,
+            }
+        }
+        wanted
+    }
+
+    fn is(&self, el: &ElementData) -> bool {
+        self.id.is_none_or(|id| id_of(el) == Some(id))
+            && (self.tag.is_none() || self.tag == tag_of(el))
+            && self.classes.iter().all(|class| has_class(el, class))
+    }
+}
+
+/// What the index knows about the elements below a node of the page.
+struct Below<'a> {
+    index: RefMut<'a, DomQueryIndex>,
+    /// The ranks between which their ranks are.
+    lo: u64,
+    hi: u64,
+}
+
+impl Below<'_> {
+    /// The fewest elements, in tree order, among which are all `wanted` ones.
+    /// `None` if nothing that the index knows is wanted.
+    fn candidates(&self, wanted: &Wanted) -> Option<&[NodeId]> {
+        let index = &*self.index;
+        let by_id = wanted.id.map(|id| index.by_id.get(id));
+        let by_tag = wanted.tag.as_deref().map(|tag| index.by_tag.get(tag));
+        let by_class = wanted
+            .classes
+            .iter()
+            .map(|class| index.by_class.get(*class));
+        by_id
+            .into_iter()
+            .chain(by_tag)
+            .chain(by_class)
+            .map(|bucket| {
+                bucket.map_or(&[][..], |bucket| {
+                    index.slice_in_range(bucket, self.lo, self.hi)
+                })
+            })
+            .min_by_key(|bucket| bucket.len())
+    }
 }
 
 #[inline]
@@ -40,80 +132,6 @@ fn is_simple_css_ident(s: &str) -> bool {
             .all(|&b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
-fn classify_fast_selector(raw: &str) -> Option<FastSelector<'_>> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Some(rest) = s.strip_prefix('#') {
-        return is_simple_css_ident(rest).then_some(FastSelector::Id(rest));
-    }
-    if let Some(rest) = s.strip_prefix('.') {
-        if !rest.contains('.') {
-            return is_simple_css_ident(rest).then_some(FastSelector::Class(rest));
-        }
-        let mut parts = Vec::new();
-        for p in rest.split('.') {
-            if !is_simple_css_ident(p) {
-                return None;
-            }
-            if !parts.contains(&p) {
-                parts.push(p);
-            }
-        }
-        return (!parts.is_empty()).then_some(FastSelector::Classes(parts));
-    }
-    if is_simple_css_ident(s) {
-        return Some(FastSelector::Tag(s));
-    }
-    if let Some((tag, cls)) = s.split_once('.')
-        && !cls.contains('.')
-        && is_simple_css_ident(tag)
-        && is_simple_css_ident(cls)
-    {
-        return Some(FastSelector::TagClass(tag, cls));
-    }
-    if let Some((tag, id)) = s.split_once('#')
-        && !id.contains('#')
-        && is_simple_css_ident(tag)
-        && is_simple_css_ident(id)
-    {
-        return Some(FastSelector::TagId(tag, id));
-    }
-    None
-}
-
-fn walk_selector_matches(
-    dom: &Dom,
-    root: NodeId,
-    scope_mode: ScopeMode,
-    selectors: &crate::css_selectors::SelectorList,
-    first_only: bool,
-    out: &mut Vec<u32>,
-    visited: &mut usize,
-) {
-    let mut cur = dom.get(root).and_then(|n| n.first_child);
-    while let Some(cid) = cur {
-        *visited += 1;
-        if *visited > WALK_LIMIT {
-            return;
-        }
-        if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
-            if matches_any(&el, selectors) {
-                out.push(cid.to_raw());
-                if first_only {
-                    return;
-                }
-            }
-            walk_selector_matches(dom, cid, scope_mode, selectors, first_only, out, visited);
-            if first_only && !out.is_empty() {
-                return;
-            }
-        }
-        cur = dom.get(cid).and_then(|n| n.next_sibling);
-    }
-}
-
 impl Dom {
     pub(crate) fn on_index_attach(&mut self, parent: NodeId, child: NodeId) {
         if !self.index.get_mut().is_built() {
@@ -133,6 +151,60 @@ impl Dom {
         self.index.replace(idx);
     }
 
+    /// What the index knows about the elements below `root`. `None` if `root` is
+    /// not in the page (a fragment, a shadow tree, another document), and as long
+    /// as the index would cost more than all walks so far.
+    fn below(&self, root: NodeId) -> Option<Below<'_>> {
+        let mut index = self.index.try_borrow_mut().ok()?;
+        if !index.is_built() {
+            let mut parents = std::iter::successors(Some(root), |id| self.get(*id)?.parent);
+            if !index.is_due(self.raw_node_capacity()) || !parents.any(|id| id == NodeId::DOCUMENT)
+            {
+                return None;
+            }
+        }
+        index.ensure_ready(self);
+        let (lo, hi) = index.subtree_rank_range(self, root)?;
+        Some(Below { index, lo, hi })
+    }
+
+    /// The elements below `root` that are as `wanted`, in tree order.
+    fn select_simple(&self, root: NodeId, wanted: &Wanted, first_only: bool) -> Vec<NodeId> {
+        let is_wanted = |id: NodeId| {
+            let el = self.get(id).and_then(|node| node.as_element());
+            el.is_some_and(|el| wanted.is(el))
+        };
+        let most = if first_only { 1 } else { usize::MAX };
+        if let Some(below) = self.below(root)
+            && let Some(ids) = below.candidates(wanted)
+        {
+            let ids = ids.iter().copied().filter(|id| is_wanted(*id));
+            return ids.take(most).collect();
+        }
+        self.walk(root, |ids| {
+            ids.filter(|id| is_wanted(*id)).take(most).collect()
+        })
+    }
+
+    /// Give `select` all nodes below `root` in tree order, and take note of how
+    /// many it looked at.
+    fn walk<T>(
+        &self,
+        root: NodeId,
+        select: impl FnOnce(&mut dyn Iterator<Item = NodeId>) -> T,
+    ) -> T {
+        let mut nodes = 0;
+        let mut ids = self.preorder(root).skip(1).map(|node| {
+            nodes += 1;
+            node.id
+        });
+        let selected = select(&mut ids);
+        if let Ok(mut index) = self.index.try_borrow_mut() {
+            index.looked_at(nodes);
+        }
+        selected
+    }
+
     /// Find the first element in `NodeId::DOCUMENT` with matching `id` in
     /// document tree order (O(1) / O(log k) via `DomQueryIndex`).
     pub fn get_element_by_id(&self, id_value: &str) -> Option<NodeId> {
@@ -140,57 +212,26 @@ impl Dom {
     }
 
     /// Find the first descendant element of `root` with `id == target` in
-    /// document tree order. Uses `DomQueryIndex` when `root` is inside
-    /// `NodeId::DOCUMENT`, or falls back to direct tree walk for detached
-    /// fragments, `ShadowRoot`s, and secondary/iframe `Document`s.
+    /// document tree order.
     pub fn find_element_by_id_in_root(&self, root: NodeId, target: &str) -> Option<NodeId> {
         if target.is_empty() {
             return None;
         }
-        if let Ok(mut idx) = self.index.try_borrow_mut() {
-            idx.ensure_ready(self);
-            if let Some((lo, hi)) = idx.subtree_rank_range(self, root) {
-                return idx.find_id_in_range(target, lo, hi);
-            }
-        }
-        self.find_element(root, &|node| {
-            node.as_element()
-                .and_then(|e| {
-                    e.attrs
-                        .iter()
-                        .find(|a| a.name.local.eq_ignore_ascii_case("id"))
-                })
-                .is_some_and(|a| a.value == target)
-        })
+        let wanted = Wanted {
+            id: Some(target),
+            ..Wanted::default()
+        };
+        self.select_simple(root, &wanted, true).pop()
     }
 
     /// Find descendant elements of `root` matching tag name (ASCII case-insensitive;
     /// `"*"` matches all elements).
     pub fn get_elements_by_tag_name(&self, root: NodeId, tag: &str) -> Vec<NodeId> {
-        if tag != "*"
-            && let Ok(mut idx) = self.index.try_borrow_mut()
-        {
-            idx.ensure_ready(self);
-            if let Some((lo, hi)) = idx.subtree_rank_range(self, root) {
-                let tag_lower = tag.to_ascii_lowercase();
-                return idx
-                    .by_tag
-                    .get(tag_lower.as_str())
-                    .map(|b| idx.slice_in_range(b, lo, hi).to_vec())
-                    .unwrap_or_default();
-            }
-        }
-        let mut results = Vec::new();
-        let star = tag == "*";
-        self.collect_elements(
-            root,
-            &|node| {
-                node.as_element()
-                    .is_some_and(|e| star || e.name.local.eq_ignore_ascii_case(tag))
-            },
-            &mut results,
-        );
-        results
+        let wanted = match tag {
+            "*" => Wanted::default(),
+            _ => Wanted::tag(tag),
+        };
+        self.select_simple(root, &wanted, false)
     }
 
     /// Find descendant elements of `root` matching all space-separated class tokens.
@@ -198,26 +239,11 @@ impl Dom {
         if classes.is_empty() {
             return Vec::new();
         }
-        if let Ok(mut idx) = self.index.try_borrow_mut() {
-            idx.ensure_ready(self);
-            if let Some((lo, hi)) = idx.subtree_rank_range(self, root) {
-                return idx
-                    .query_classes_in_range(self, classes, lo, hi, false)
-                    .into_iter()
-                    .map(NodeId::from_raw)
-                    .collect();
-            }
-        }
-        let mut results = Vec::new();
-        self.collect_elements(
-            root,
-            &|node| {
-                node.as_element()
-                    .is_some_and(|e| classes.iter().all(|&req| elem_has_class_ascii(e, req)))
-            },
-            &mut results,
-        );
-        results
+        let wanted = Wanted {
+            classes: classes.to_vec(),
+            ..Wanted::default()
+        };
+        self.select_simple(root, &wanted, false)
     }
 
     /// Find elements by space-separated class names (preserving existing public API).
@@ -228,218 +254,163 @@ impl Dom {
 
     /// Indexed `querySelector` (`first_only = true`) / `querySelectorAll`
     /// (`first_only = false`) under any root (`Document`, `Element`,
-    /// `DocumentFragment`, `ShadowRoot`).
+    /// `DocumentFragment`, `ShadowRoot`) of an HTML document.
     pub fn query_selector_in_root_indexed(
         &self,
         root: NodeId,
         selector_str: &str,
         first_only: bool,
     ) -> Result<Vec<u32>, String> {
-        // Fast path 1: strict simple ASCII selectors (`#id`, `.cls`, `tag`,
-        // `tag.cls`, `tag#id`, `.c1.c2`) bypass CSS selector parsing completely
-        // when `root` is inside `NodeId::DOCUMENT`.
-        if let Some(fast) = classify_fast_selector(selector_str)
-            && let Ok(mut idx) = self.index.try_borrow_mut()
-        {
-            idx.ensure_ready(self);
-            if let Some((lo, hi)) = idx.subtree_rank_range(self, root) {
-                return Ok(match fast {
-                    FastSelector::Id(id) => idx.query_id_all_in_range(id, lo, hi, first_only),
-                    FastSelector::Class(cls) => {
-                        idx.query_classes_in_range(self, &[cls], lo, hi, first_only)
-                    }
-                    FastSelector::Tag(tag) => {
-                        let lower = tag.to_ascii_lowercase();
-                        idx.query_tag_in_range(&lower, lo, hi, first_only)
-                    }
-                    FastSelector::TagClass(tag, cls) => {
-                        let lower = tag.to_ascii_lowercase();
-                        idx.query_tag_class_in_range(self, &lower, cls, lo, hi, first_only)
-                    }
-                    FastSelector::TagId(tag, id) => {
-                        let ids = idx.query_id_all_in_range(id, lo, hi, false);
-                        let mut out = Vec::new();
-                        for raw in ids {
-                            if self
-                                .get(NodeId::from_raw(raw))
-                                .and_then(|n| n.as_element())
-                                .is_some_and(|e| e.name.local.eq_ignore_ascii_case(tag))
-                            {
-                                out.push(raw);
-                                if first_only {
-                                    break;
-                                }
-                            }
-                        }
-                        out
-                    }
-                    FastSelector::Classes(ref list) => {
-                        idx.query_classes_in_range(self, list, lo, hi, first_only)
-                    }
-                });
-            }
+        // Simple selectors (`#id`, `.cls`, `tag`, `tag.cls`, `tag#id`, `.c1.c2`)
+        // need no parser.
+        if let Some(wanted) = Wanted::parse(selector_str) {
+            let ids = self.select_simple(root, &wanted, first_only);
+            return Ok(ids.into_iter().map(NodeId::to_raw).collect());
         }
-
         let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
+        // What the last compound asks for without condition leaves few elements
+        // to look at.
+        if let [selector] = &selectors[..]
+            && let Some(below) = self.below(root)
+            && let Some(ids) = below.candidates(&Wanted::subject(selector))
+        {
+            return Ok(self.select(root, ids.iter().copied(), &selectors, first_only, false));
+        }
+        Ok(self.select_by_walk(root, &selectors, first_only, false))
+    }
+
+    /// The same by looking at every element below `root`, which is in an XML
+    /// document if `in_xml`.
+    pub(crate) fn select_by_walk(
+        &self,
+        root: NodeId,
+        selectors: &SelectorList,
+        first_only: bool,
+        in_xml: bool,
+    ) -> Vec<u32> {
+        self.walk(root, |ids| {
+            self.select(root, ids, selectors, first_only, in_xml)
+        })
+    }
+
+    fn select(
+        &self,
+        root: NodeId,
+        ids: impl Iterator<Item = NodeId>,
+        selectors: &SelectorList,
+        first_only: bool,
+        in_xml: bool,
+    ) -> Vec<u32> {
         let scope_mode = match self.get(root).map(|n| &n.data) {
             Some(NodeData::Element(_)) => ScopeMode::Element(root),
             Some(NodeData::Document) => ScopeMode::DocumentRoot,
             _ => ScopeMode::None,
         };
+        let is_wanted = |id: &NodeId| {
+            DomElement::with_scope_mode(self, *id, scope_mode)
+                .is_some_and(|el| matches_any(&el.in_xml(in_xml), selectors))
+        };
+        let mut patience = Patience::default();
+        ids.take_while(|_| !patience.is_over())
+            .filter(is_wanted)
+            .map(NodeId::to_raw)
+            .take(if first_only { 1 } else { usize::MAX })
+            .collect()
+    }
+}
 
-        // Fast path 2: single complex selector with an unconditional subject
-        // `#id`, `.class`, or `tag` narrows candidates to the smallest indexed
-        // bucket in `(lo, hi)` instead of scanning the entire DOM.
-        if selectors.len() == 1
-            && let Ok(mut idx) = self.index.try_borrow_mut()
+#[cfg(test)]
+mod tests {
+    use super::super::{LOOKS_PER_INDEX, MAX_DIRTY_ELEMENTS};
+    use super::*;
+    use crate::dom::node::{Attribute, QualName};
+
+    /// Tag, id and classes that `selector` stands for.
+    fn parts(selector: &str) -> Option<(Option<String>, Option<&str>, Vec<&str>)> {
+        let wanted = Wanted::parse(selector)?;
+        Some((wanted.tag.map(Cow::into_owned), wanted.id, wanted.classes))
+    }
+
+    #[test]
+    fn a_few_queries_need_no_index() {
+        let items: String = (0..100).map(|i| format!("<p id=p{i}>")).collect();
+        let mut dom = crate::html_parser::parse_html(&items);
+        let last = dom.get_element_by_id("p99").unwrap();
+        assert!(!dom.index.borrow().is_built());
+
+        for _ in 0..LOOKS_PER_INDEX + 1 {
+            assert_eq!(dom.get_element_by_id("p99"), Some(last));
+        }
+        assert!(dom.index.borrow().is_built());
+
+        // Too much has changed to keep it.
+        for i in 0..MAX_DIRTY_ELEMENTS + 1 {
+            let p = dom.create_element(QualName::new("p"), vec![]);
+            dom.append_child(last, p);
+            dom.get_mut(p).unwrap().as_element_mut().unwrap().attrs = vec![Attribute {
+                name: QualName::new("id"),
+                value: format!("new{i}"),
+            }];
+        }
+        assert!(!dom.index.borrow().is_built());
+        assert!(dom.get_element_by_id("new0").is_some());
+        assert!(!dom.index.borrow().is_built());
+    }
+
+    #[test]
+    fn a_few_changes_keep_the_index_and_many_do_not() {
+        const DOCUMENT: NodeId = NodeId::DOCUMENT;
+        let list = |length| {
+            let dom = crate::html_parser::parse_html(&"<p class=i>item".repeat(length));
+            for _ in 0..LOOKS_PER_INDEX + 2 {
+                assert_eq!(dom.get_elements_by_class_name(DOCUMENT, "i").len(), length);
+            }
+            assert!(dom.index.borrow().is_built());
+            dom
+        };
+
+        // One by one from the start, as `removeChild(firstChild)` does.
+        let mut dom = list(5_000);
+        for (gone, item) in dom
+            .get_elements_by_class_name(DOCUMENT, "i")
+            .iter()
+            .enumerate()
         {
-            idx.ensure_ready(self);
-            if let Some((lo, hi)) = idx.subtree_rank_range(self, root) {
-                let sel = &selectors[0];
-                let mut best: Option<&[NodeId]> = None;
-                for comp in sel.components() {
-                    let Component::Simple(simple) = comp else {
-                        break;
-                    };
-                    let slice_opt: Option<&[NodeId]> = match simple {
-                        SimpleSelector::Id(id) => Some(
-                            idx.by_id
-                                .get(id.as_str())
-                                .map(|b| idx.slice_in_range(b, lo, hi))
-                                .unwrap_or(&[]),
-                        ),
-                        SimpleSelector::Class(cls) => Some(
-                            idx.by_class
-                                .get(cls.as_str())
-                                .map(|b| idx.slice_in_range(b, lo, hi))
-                                .unwrap_or(&[]),
-                        ),
-                        SimpleSelector::Type(tag) => {
-                            let lower = tag.to_ascii_lowercase();
-                            Some(
-                                idx.by_tag
-                                    .get(lower.as_str())
-                                    .map(|b| idx.slice_in_range(b, lo, hi))
-                                    .unwrap_or(&[]),
-                            )
-                        }
-                        _ => None,
-                    };
-                    if let Some(s) = slice_opt {
-                        if s.is_empty() {
-                            return Ok(Vec::new());
-                        }
-                        if best.is_none_or(|b| s.len() < b.len()) {
-                            best = Some(s);
-                        }
-                    }
-                }
-                if let Some(candidates) = best {
-                    let mut out = Vec::new();
-                    for &cid in candidates {
-                        if let Some(el) = DomElement::with_scope_mode(self, cid, scope_mode)
-                            && matches_selector(&el, sel)
-                        {
-                            out.push(cid.to_raw());
-                            if first_only {
-                                break;
-                            }
-                        }
-                    }
-                    return Ok(out);
-                }
-            }
+            assert!(gone > 10 || dom.index.borrow().is_built());
+            dom.detach(*item);
+        }
+        assert!(!dom.index.borrow().is_built());
+        assert!(dom.get_elements_by_class_name(DOCUMENT, "i").is_empty());
+
+        // With a query after each, there is no cheaper way.
+        let mut dom = list(500);
+        while let Some(first) = dom.get_elements_by_class_name(DOCUMENT, "i").first() {
+            assert!(dom.index.borrow().is_built());
+            dom.detach(*first);
         }
 
-        let mut out = Vec::new();
-        let mut visited = 0usize;
-        walk_selector_matches(
-            self,
-            root,
-            scope_mode,
-            &selectors,
-            first_only,
-            &mut out,
-            &mut visited,
+        // All at once.
+        let mut dom = list(5_000);
+        let body = dom.get_elements_by_tag_name(DOCUMENT, "body")[0];
+        dom.detach(body);
+        assert!(!dom.index.borrow().is_built());
+    }
+
+    #[test]
+    fn simple_selectors_need_no_parser() {
+        let tag = |name: &str| Some(name.to_string());
+        assert_eq!(parts(" DIV\n"), Some((tag("div"), None, vec![])));
+        assert_eq!(parts("#a"), Some((None, Some("a"), vec![])));
+        assert_eq!(parts(".b.c"), Some((None, None, vec!["b", "c"])));
+        assert_eq!(
+            parts("p.b#a.c"),
+            Some((tag("p"), Some("a"), vec!["b", "c"]))
         );
-        Ok(out)
-    }
-
-    /// Iterative pre-order DFS returning the first descendant of `root`
-    /// (excluding `root`) matching `predicate`, in document order.
-    pub(crate) fn find_element(
-        &self,
-        root: NodeId,
-        predicate: &dyn Fn(&Node) -> bool,
-    ) -> Option<NodeId> {
-        let mut stack: Vec<NodeId> = Vec::new();
-        let mut child = self.get(root).and_then(|n| n.last_child);
-        while let Some(c) = child {
-            stack.push(c);
-            child = self.get(c).and_then(|n| n.prev_sibling);
-        }
-
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut steps: usize = 0;
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            steps += 1;
-            if steps > WALK_LIMIT {
-                break;
-            }
-            let Some(node) = self.get(id) else {
-                continue;
-            };
-            if predicate(node) {
-                return Some(id);
-            }
-            let mut c = node.last_child;
-            while let Some(cid) = c {
-                stack.push(cid);
-                c = self.get(cid).and_then(|n| n.prev_sibling);
-            }
-        }
-        None
-    }
-
-    /// Iterative pre-order DFS collecting every descendant of `root` matching
-    /// `predicate` into `results`, in document order.
-    pub(crate) fn collect_elements(
-        &self,
-        root: NodeId,
-        predicate: &dyn Fn(&Node) -> bool,
-        results: &mut Vec<NodeId>,
-    ) {
-        let mut stack: Vec<NodeId> = Vec::new();
-        let mut child = self.get(root).and_then(|n| n.last_child);
-        while let Some(c) = child {
-            stack.push(c);
-            child = self.get(c).and_then(|n| n.prev_sibling);
-        }
-
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut steps: usize = 0;
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            steps += 1;
-            if steps > WALK_LIMIT {
-                break;
-            }
-            let Some(node) = self.get(id) else {
-                continue;
-            };
-            if predicate(node) {
-                results.push(id);
-            }
-            let mut c = node.last_child;
-            while let Some(cid) = c {
-                stack.push(cid);
-                c = self.get(cid).and_then(|n| n.prev_sibling);
-            }
+        for other in [
+            "", " ", "*", "a b", "a,b", "#", ".", "a.", "a..b", ".1", "#a#b", "a:hover", "[a]",
+            "a\u{a0}", "-", "a\\.b",
+        ] {
+            assert_eq!(parts(other), None, "{other:?}");
         }
     }
 }

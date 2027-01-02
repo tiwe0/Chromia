@@ -11,12 +11,11 @@ use super::{
     set_handler_slot, set_method,
 };
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
-};
+use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private, v8_str};
 use crate::js_runtime::webidl::dom::arena_ops::with_dom;
 use crate::js_runtime::webidl::dom::iframe_realm;
 use crate::js_runtime::webidl::dom::{PRIV_WIN_DOCUMENT, try_node_id, wrap_node};
+use crate::js_runtime::webidl::navigation;
 use deno_core::v8;
 
 const PRIV_CHROME_NAV_START_MS: &str = "__chromia_chrome_nav_start_ms__";
@@ -263,17 +262,10 @@ fn chrome_load_times_cb<'s>(
     _a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let global = scope.get_current_context().global(scope);
-    let protocol = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(scope, l, "protocol"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    let (conn_info, npn_proto, spdy, npn_neg, alt_avail) = match protocol.as_str() {
-        "https:" => ("h2", "h2", true, true, true),
-        "http:" => ("http/1.1", "http/1.1", false, false, false),
+    let address = navigation::current_url(scope);
+    let (conn_info, npn_proto, spdy, npn_neg, alt_avail) = match address.scheme() {
+        "https" => ("h2", "h2", true, true, true),
+        "http" => ("http/1.1", "http/1.1", false, false, false),
         _ => ("", "", false, false, false),
     };
 

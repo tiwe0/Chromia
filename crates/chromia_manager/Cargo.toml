@@ -30,7 +30,10 @@ name = "chromia-manager"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["pointer-compression"]
+# Smaller heaps, but those of a process share 4 GB. Build the server without it if one
+# process needs more.
+pointer-compression = ["chromia/pointer-compression"]
 # Enables the embedded Debug Web Inspector UI (`/ui`) and instance diagnostic/preview APIs.
 # Off by default so production builds ship with zero debug endpoints or static UI assets.
 debug = ["chromia/debug"]

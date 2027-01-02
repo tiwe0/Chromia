@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use chromia::host::{
-    ElementHandle, EngineHandle, ExtractError, ExtractField, ExtractSpec, HostError, KeyModifier,
-    LocatorClickOptions, LocatorError, LocatorHoverOptions, LocatorPressOptions, LocatorQuery,
-    LocatorSelectOptions, LocatorTypeOptions, LocatorWaitOptions, LocatorWaitState,
+    Contents, ElementHandle, EngineHandle, ExtractError, ExtractField, ExtractSpec, HostError,
+    KeyModifier, LocatorClickOptions, LocatorError, LocatorHoverOptions, LocatorPressOptions,
+    LocatorQuery, LocatorSelectOptions, LocatorTypeOptions, LocatorWaitOptions, LocatorWaitState,
     MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN, MouseButton,
 };
 use serde_json::Value;
@@ -84,6 +84,7 @@ pub(crate) fn parse_optional_profile(args: &Value) -> Result<Option<String>, Str
     }
 }
 
+/// Goes to the address of a tool that acts on a page.
 pub(crate) fn navigate_if_supplied(
     engine: &EngineHandle,
     url: Option<&str>,
@@ -92,7 +93,7 @@ pub(crate) fn navigate_if_supplied(
     if let Some(target_url) = url {
         let profile = profile_from_name(profile_name);
         engine
-            .navigate(target_url, profile, 5)
+            .navigate_for(Contents::NONE, target_url, profile, 5)
             .map_err(|e| format!("navigation failed: {e}"))?;
     }
     Ok(())

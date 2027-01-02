@@ -10,112 +10,72 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{HTML_NS, SVG_NS, child_element_ids, is_svg_tag, with_dom, with_dom_mut};
-use super::document::timeline_html::{PRIV_SR_SERIALIZABLE, el_get_html, el_set_html_unsafe};
+use super::arena_ops::{child_element_ids, with_dom, with_dom_mut};
 use super::element_manip::wrap_ids_values;
-use super::fragment_shadow::{PRIV_SR_DELEGATES_FOCUS, PRIV_SR_SLOT_ASSIGNMENT};
-use super::node_mutations::{
-    child_node_after, child_node_before, child_node_remove, child_node_replace_with,
-    parent_node_append, parent_node_prepend, parent_node_replace_children,
-};
+use super::names::node_name;
 use super::wrapper::{try_node_id, wrap_node};
-use super::{element_attrs, element_layout, element_manip};
+use super::{element_attrs, element_layout, element_manip, markup, parent_child};
 use crate::dom::NodeId;
-use crate::dom::node::{NodeData, ShadowRootMode};
+use crate::dom::node::{NodeData, QualName, ShadowOptions, ShadowRootMode};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, set_private, throw_dom_exception, throw_type_error, try_get_opt_bool,
-    try_get_opt_string, v8_str,
+    InterfaceBuilder, throw_dom_exception, throw_type_error, try_get_opt_bool, try_get_opt_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::store::InterfaceId;
-
-fn element_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(scope, "Failed to construct 'Element': Illegal constructor");
-}
 
 fn el_get_tag_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let tag = try_node_id(scope, args.this().into())
-        .and_then(|nid| {
-            with_dom(scope, |dom| {
-                let el = dom.get(NodeId::from_raw(nid))?.as_element()?;
-                let is_svg = el.name.ns.as_deref() == Some(SVG_NS)
-                    || (el.name.ns.is_none() && is_svg_tag(&el.name.local.to_ascii_lowercase()));
-                if is_svg || el.name.ns.as_deref().is_some_and(|u| u != HTML_NS) {
-                    Some(el.name.local.clone())
-                } else {
-                    Some(el.name.local.to_ascii_uppercase())
-                }
-            })
-        })
-        .flatten()
-        .unwrap_or_default();
-    if let Some(s) = v8_str(scope, &tag) {
+    let tag = try_node_id(scope, args.this().into()).and_then(|id| node_name(scope, id));
+    if let Some(s) = tag.and_then(|tag| v8_str(scope, &tag)) {
         rv.set(s.into());
+    }
+}
+
+/// Set `rv` to a part of the name of `this`, or to null if it has none.
+fn get_name_part(
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    mut rv: v8::ReturnValue,
+    part: impl FnOnce(&QualName) -> Option<&str>,
+) {
+    let name = try_node_id(scope, this.into()).and_then(|id| {
+        with_dom(scope, |dom| {
+            let element = dom.get(NodeId::from_raw(id))?.as_element()?;
+            part(&element.name).map(str::to_string)
+        })?
+    });
+    match name.and_then(|name| v8_str(scope, &name)) {
+        Some(name) => rv.set(name.into()),
+        None => rv.set_null(),
     }
 }
 
 fn el_get_local_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
+    rv: v8::ReturnValue,
 ) {
-    let local = try_node_id(scope, args.this().into())
-        .and_then(|nid| {
-            with_dom(scope, |dom| {
-                let el = dom.get(NodeId::from_raw(nid))?.as_element()?;
-                Some(el.name.local.clone())
-            })
-        })
-        .flatten()
-        .unwrap_or_default();
-    if let Some(s) = v8_str(scope, &local) {
-        rv.set(s.into());
-    }
+    get_name_part(scope, args.this(), rv, |name| Some(&name.local));
 }
 
 fn el_get_namespace_uri<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
+    rv: v8::ReturnValue,
 ) {
-    let ns = try_node_id(scope, args.this().into())
-        .and_then(|nid| {
-            with_dom(scope, |dom| {
-                let el = dom.get(NodeId::from_raw(nid))?.as_element()?;
-                match el.name.ns.as_deref() {
-                    Some(uri) => Some(uri.to_string()),
-                    None if is_svg_tag(&el.name.local.to_ascii_lowercase()) => {
-                        Some(SVG_NS.to_string())
-                    }
-                    None => Some(HTML_NS.to_string()),
-                }
-            })
-        })
-        .flatten();
-    match ns {
-        Some(uri) => {
-            if let Some(s) = v8_str(scope, &uri) {
-                rv.set(s.into());
-            }
-        }
-        None => rv.set_null(),
-    }
+    get_name_part(scope, args.this(), rv, QualName::namespace);
 }
 
 fn el_get_prefix<'s>(
-    _scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue,
 ) {
-    rv.set_null();
+    get_name_part(scope, args.this(), rv, |name| name.prefix.as_deref());
 }
 
 // ============================================================================
@@ -225,79 +185,6 @@ fn el_get_next_element_sibling<'s>(
     }
 }
 
-fn el_prepend<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(nid) = try_node_id(scope, args.this().into()) {
-        parent_node_prepend(scope, nid, &args);
-    }
-}
-
-fn el_append<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(nid) = try_node_id(scope, args.this().into()) {
-        parent_node_append(scope, nid, &args);
-    }
-}
-
-fn el_replace_children<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(nid) = try_node_id(scope, args.this().into()) {
-        parent_node_replace_children(scope, nid, &args);
-    }
-}
-
-fn el_before<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    if let Some(nid) = try_node_id(scope, this.into()) {
-        child_node_before(scope, this, nid, &args);
-    }
-}
-
-fn el_after<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(nid) = try_node_id(scope, args.this().into()) {
-        child_node_after(scope, nid, &args);
-    }
-}
-
-fn el_replace_with<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    if let Some(nid) = try_node_id(scope, this.into()) {
-        child_node_replace_with(scope, this, nid, &args);
-    }
-}
-
-fn el_remove<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    if let Some(nid) = try_node_id(scope, this.into()) {
-        child_node_remove(scope, this, nid);
-    }
-}
-
 // ============================================================================
 // Shadow DOM (`attachShadow` / `shadowRoot`)
 // ============================================================================
@@ -321,15 +208,15 @@ fn el_attach_shadow<'s>(
         );
         return;
     };
-    let Ok(delegates_focus_opt) = try_get_opt_bool(scope, init, "delegatesFocus") else {
+    let Ok(delegates_focus) = try_get_opt_bool(scope, init, "delegatesFocus") else {
         return;
     };
-    let delegates_focus = delegates_focus_opt.unwrap_or(false);
-
-    let Ok(serializable_opt) = try_get_opt_bool(scope, init, "serializable") else {
+    let Ok(clonable) = try_get_opt_bool(scope, init, "clonable") else {
         return;
     };
-    let serializable = serializable_opt.unwrap_or(false);
+    let Ok(serializable) = try_get_opt_bool(scope, init, "serializable") else {
+        return;
+    };
 
     let Ok(mode_opt) = try_get_opt_string(scope, init, "mode") else {
         return;
@@ -341,26 +228,22 @@ fn el_attach_shadow<'s>(
         );
         return;
     };
-    let mode = match mode_str.as_str() {
-        "open" => ShadowRootMode::Open,
-        "closed" => ShadowRootMode::Closed,
-        _ => {
-            throw_type_error(
-                scope,
-                &format!(
-                    "Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': The provided value '{mode_str}' is not a valid enum value of type ShadowRootMode."
-                ),
-            );
-            return;
-        }
+    let Some(mode) = ShadowRootMode::parse(&mode_str) else {
+        throw_type_error(
+            scope,
+            &format!(
+                "Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': The provided value '{mode_str}' is not a valid enum value of type ShadowRootMode."
+            ),
+        );
+        return;
     };
 
     let Ok(slot_opt) = try_get_opt_string(scope, init, "slotAssignment") else {
         return;
     };
-    let slot_assignment = match slot_opt.as_deref() {
-        None | Some("named") => "named",
-        Some("manual") => "manual",
+    let manual_slots = match slot_opt.as_deref() {
+        None | Some("named") => false,
+        Some("manual") => true,
         Some(bad) => {
             throw_type_error(
                 scope,
@@ -372,39 +255,42 @@ fn el_attach_shadow<'s>(
         }
     };
 
+    let options = ShadowOptions {
+        delegates_focus: delegates_focus.unwrap_or_default(),
+        manual_slots,
+        clonable: clonable.unwrap_or_default(),
+        serializable: serializable.unwrap_or_default(),
+        declared: false,
+    };
     let Some(nid) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let already = with_dom(scope, |dom| {
-        dom.get(NodeId::from_raw(nid))
-            .and_then(|n| n.as_element())
-            .is_some_and(|e| e.shadow_root.is_some())
-    })
-    .unwrap_or(false);
-    if already {
-        throw_dom_exception(
+    let host = NodeId::from_raw(nid);
+    let root = with_dom_mut(scope, |dom| {
+        if !dom.can_be_host(host) {
+            return Err("This element does not support attachShadow");
+        }
+        match dom.take_declared_shadow_root(host, mode) {
+            None => Ok((dom.create_shadow_root(host, mode, options), false)),
+            Some(Ok(root)) => Ok((root, true)),
+            Some(Err(reason)) => Err(reason),
+        }
+    });
+    match root {
+        Some(Ok((root, was_declared))) => {
+            if was_declared {
+                super::node_mutations::fill(scope, root.to_raw(), &[]);
+            }
+            if let Some(root) = wrap_node(scope, root.to_raw()) {
+                rv.set(root.into());
+            }
+        }
+        Some(Err(reason)) => throw_dom_exception(
             scope,
-            "Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.",
+            &format!("Failed to execute 'attachShadow' on 'Element': {reason}"),
             "NotSupportedError",
-        );
-        return;
-    }
-    let Some(sr_id) = with_dom_mut(scope, |dom| {
-        dom.create_shadow_root(NodeId::from_raw(nid), mode).to_raw()
-    }) else {
-        return;
-    };
-    if let Some(sr_obj) = wrap_node(scope, sr_id) {
-        let df_v = v8::Boolean::new(scope, delegates_focus);
-        set_private(scope, sr_obj, PRIV_SR_DELEGATES_FOCUS, df_v.into());
-        if serializable {
-            let ser_v = v8::Boolean::new(scope, true);
-            set_private(scope, sr_obj, PRIV_SR_SERIALIZABLE, ser_v.into());
-        }
-        if let Some(sa_v) = v8_str(scope, slot_assignment) {
-            set_private(scope, sr_obj, PRIV_SR_SLOT_ASSIGNMENT, sa_v.into());
-        }
-        rv.set(sr_obj.into());
+        ),
+        None => {}
     }
 }
 
@@ -435,7 +321,7 @@ fn el_get_shadow_root<'s>(
 
 /// Install native `Element` (`Node` subclass) into the current Window context.
 pub(super) fn install_element(scope: &mut v8::PinScope) {
-    InterfaceBuilder::new(scope, InterfaceId::Element, element_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::Element)
         .inherit(InterfaceId::Node)
         // Identity & namespace
         .getter("namespaceURI", el_get_namespace_uri)
@@ -462,15 +348,11 @@ pub(super) fn install_element(scope: &mut v8::PinScope) {
         .getter("attributes", element_attrs::el_get_attributes)
         .getter("shadowRoot", el_get_shadow_root)
         // HTML serialization
-        .getter_setter(
-            "innerHTML",
-            element_manip::el_get_inner_html,
-            element_manip::el_set_inner_html,
-        )
+        .getter_setter("innerHTML", markup::get_inner_html, markup::set_inner_html)
         .getter_setter(
             "outerHTML",
-            element_manip::el_get_outer_html,
-            element_manip::el_set_outer_html,
+            markup::el_get_outer_html,
+            markup::el_set_outer_html,
         )
         // ParentNode / NonDocumentTypeChildNode getters
         .getter("children", el_get_children)
@@ -557,8 +439,8 @@ pub(super) fn install_element(scope: &mut v8::PinScope) {
         .method("querySelector", element_manip::el_query_selector, 1)
         .method("querySelectorAll", element_manip::el_query_selector_all, 1)
         // Adjacent & safe/unsafe HTML methods
-        .method("setHTMLUnsafe", el_set_html_unsafe, 1)
-        .method("getHTML", el_get_html, 0)
+        .method("setHTMLUnsafe", markup::set_html_unsafe, 1)
+        .method("getHTML", markup::get_html, 0)
         .method(
             "insertAdjacentElement",
             element_manip::el_insert_adjacent_element,
@@ -569,19 +451,16 @@ pub(super) fn install_element(scope: &mut v8::PinScope) {
             element_manip::el_insert_adjacent_text,
             2,
         )
-        .method(
-            "insertAdjacentHTML",
-            element_manip::el_insert_adjacent_html,
-            2,
-        )
+        .method("insertAdjacentHTML", markup::el_insert_adjacent_html, 2)
         // ParentNode / ChildNode methods
-        .method("prepend", el_prepend, 0)
-        .method("append", el_append, 0)
-        .method("replaceChildren", el_replace_children, 0)
-        .method("before", el_before, 0)
-        .method("after", el_after, 0)
-        .method("replaceWith", el_replace_with, 0)
-        .method("remove", el_remove, 0)
+        .method("prepend", parent_child::prepend, 0)
+        .method("append", parent_child::append, 0)
+        .method("replaceChildren", parent_child::replace_children, 0)
+        .method("moveBefore", parent_child::move_before, 2)
+        .method("before", parent_child::before, 0)
+        .method("after", parent_child::after, 0)
+        .method("replaceWith", parent_child::replace_with, 0)
+        .method("remove", parent_child::remove, 0)
         // CSSOM View geometry, scrolling & animation
         .method("getClientRects", element_layout::el_get_client_rects, 0)
         .method(

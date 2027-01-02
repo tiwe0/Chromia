@@ -7,8 +7,8 @@
 //!   `strict_equals(global)` brand checks (`Illegal invocation` on foreign `this`).
 //! - Zero `v8::Global` cycles (`location`, `connect` port, and `on*` handlers
 //!   live in `v8::Private` slots on `globalThis`).
-//! - Zero ref'ed timers at `install()` time; `install_worker_realm()` starts
-//!   the 5ms `op_worker_self_recv` pump and `self.close()` clears it cleanly.
+//! - Messages come from the thread of the worker through [`receive`], which
+//!   `self.close()` ends.
 
 use deno_core::{JsRuntime, v8};
 
@@ -17,14 +17,17 @@ use super::worker_location::{
     ensure_worker_location, install_worker_location, new_scope_template,
 };
 use super::{
-    OP_WORKER_SELF_POST, OP_WORKER_SELF_RECV, deserialize_wire_json, get_handler_slot,
-    resolve_worker_script, serialize_wire_json, set_handler_slot, validate_transfer_arg,
+    OP_WORKER_SELF_POST, deserialize_wire_json, get_handler_slot, resolve_worker_script,
+    serialize_wire_json, set_handler_slot, validate_transfer_arg,
 };
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::extensions::worker_ext;
+use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, install_template_on_global, set_private,
     throw_type_error, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{events, navigator};
 
@@ -45,7 +48,6 @@ const PRIV_SWGS_ONCONNECT: &str = "__chromia_swgs_onconnect__";
 struct WorkerScopeState {
     name: String,
     is_shared: bool,
-    pump_interval_id: i32,
 }
 
 fn require_worker_global(scope: &mut v8::PinScope, this: v8::Local<v8::Object>) -> bool {
@@ -185,28 +187,11 @@ fn wgs_import_scripts<'s>(
     if !require_worker_global(scope, args.this()) {
         return;
     }
-    let base_href = ensure_worker_location(scope)
-        .and_then(|loc| {
-            WebIdlStore::with_state::<WorkerLocationState, _>(
-                scope,
-                loc.into(),
-                InterfaceId::WorkerLocation,
-                |st| st.href.clone(),
-            )
-        })
-        .unwrap_or_default();
-
     for i in 0..args.length() {
         let Some(raw) = to_rust_string(scope, args.get(i)) else {
             return;
         };
-        let resolved = if raw.starts_with("blob:") || raw.starts_with("data:") {
-            raw
-        } else if let Ok(base) = url::Url::parse(&base_href) {
-            base.join(&raw).map(String::from).unwrap_or(raw)
-        } else {
-            url::Url::parse(&raw).map(String::from).unwrap_or(raw)
-        };
+        let resolved = resolve_url(scope, &raw).map_or(raw, String::from);
         if !(resolved.starts_with("blob:")
             || resolved.starts_with("data:")
             || resolved.starts_with("http://")
@@ -229,10 +214,7 @@ fn wgs_import_scripts<'s>(
             }
             return;
         }
-        let Some(src) = v8_str(scope, &code) else {
-            return;
-        };
-        let Some(script) = v8::Script::compile(scope, src, None) else {
+        let Some(script) = script_cache::compile(scope, &code, None) else {
             return;
         };
         if script.run(scope).is_none() {
@@ -349,79 +331,41 @@ fn worker_close<'s>(
     if !require_worker_global(scope, args.this()) {
         return;
     }
-    let pump_id = WebIdlStore::try_clone_module_rc::<WorkerScopeState>(scope)
-        .map(|rc| {
-            let mut st = rc.borrow_mut();
-            let old = st.pump_interval_id;
-            st.pump_interval_id = 0;
-            old
-        })
-        .unwrap_or(0);
-    if pump_id > 0 {
-        let global = scope.get_current_context().global(scope);
-        if let Some(ci) = get_prop(scope, global, "clearInterval")
-            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        {
-            let id_v = v8::Integer::new(scope, pump_id);
-            v8::tc_scope!(let tc, scope);
-            let _ = ci.call(tc, global.into(), &[id_v.into()]);
-        }
-    }
+    worker_ext::close_self();
 }
 
-fn drain_worker_messages_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(recv_op) = WebIdlStore::get_captured_fn(scope, OP_WORKER_SELF_RECV) else {
+/// Dispatch a message from the creator of the worker.
+pub(super) fn receive(scope: &mut v8::PinScope, message: &str) {
+    let Some(data) = deserialize_wire_json(scope, message) else {
         return;
     };
+    let global = scope.get_current_context().global(scope);
     let is_shared = WebIdlStore::try_clone_module_rc::<WorkerScopeState>(scope)
         .is_some_and(|rc| rc.borrow().is_shared);
-    let global = scope.get_current_context().global(scope);
-    let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
-
-    for _ in 0..256 {
-        let raw_opt = {
+    if is_shared {
+        if let Some(bridge) = get_private(scope, global, PRIV_SWGS_BRIDGE_PORT)
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            && let Some(post_fn) = get_prop(scope, bridge, "postMessage")
+                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        {
             v8::tc_scope!(let tc, scope);
-            recv_op
-                .call(tc, recv, &[])
-                .filter(|v| v.is_string())
-                .map(|v| v.to_rust_string_lossy(tc))
-                .filter(|s| !s.is_empty())
-        };
-        let Some(raw) = raw_opt else {
-            break;
-        };
-        let Some(data) = deserialize_wire_json(scope, &raw) else {
-            continue;
-        };
-        if is_shared {
-            if let Some(bridge) = get_private(scope, global, PRIV_SWGS_BRIDGE_PORT)
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                && let Some(post_fn) = get_prop(scope, bridge, "postMessage")
-                    .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-            {
-                v8::tc_scope!(let tc, scope);
-                let _ = post_fn.call(tc, bridge.into(), &[data]);
-            }
-            continue;
+            let _ = post_fn.call(tc, bridge.into(), &[data]);
         }
-        let Some(me_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageEvent) else {
-            continue;
-        };
-        let Some(ev_type) = v8_str(scope, "message") else {
-            continue;
-        };
-        let init = v8::Object::new(scope);
-        if let Some(k) = v8_str(scope, "data") {
-            let _ = init.set(scope, k.into(), data);
-        }
-        v8::tc_scope!(let tc, scope);
-        if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
-            let _ = events::dispatch_event_on(tc, global, ev);
-        }
+        return;
+    }
+    let Some(me_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageEvent) else {
+        return;
+    };
+    let Some(ev_type) = v8_str(scope, "message") else {
+        return;
+    };
+    let init = v8::Object::new(scope);
+    if let Some(k) = v8_str(scope, "data") {
+        let _ = init.set(scope, k.into(), data);
+    }
+    v8::tc_scope!(let tc, scope);
+    if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
+        events::fire(tc, global, ev);
     }
 }
 
@@ -597,27 +541,6 @@ pub(super) fn install_worker_realm(scope: &mut v8::PinScope, worker_name: &str, 
             }
         }
     }
-
-    // Start 5ms parent->worker message drain pump (cleared by `self.close()`).
-    if let (Some(si), Some(drain_cb)) = (
-        get_prop(scope, global, "setInterval")
-            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()),
-        v8::Function::builder(drain_worker_messages_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        let interval = v8::Integer::new(scope, 5);
-        let pump_id = {
-            v8::tc_scope!(let tc, scope);
-            si.call(tc, global.into(), &[drain_cb.into(), interval.into()])
-                .and_then(|v| v.int32_value(tc))
-                .unwrap_or(0)
-        };
-        if let Some(rc) = WebIdlStore::try_clone_module_rc::<WorkerScopeState>(scope) {
-            rc.borrow_mut().pump_interval_id = pump_id;
-        }
-    }
 }
 
 pub(super) fn dispatch_shared_worker_connect(scope: &mut v8::PinScope) {
@@ -644,6 +567,6 @@ pub(super) fn dispatch_shared_worker_connect(scope: &mut v8::PinScope) {
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
-        let _ = events::dispatch_event_on(tc, global, ev);
+        events::fire(tc, global, ev);
     }
 }

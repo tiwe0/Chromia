@@ -5,14 +5,21 @@
 //! per-context `v8::Private` `v8::Map` on `globalThis`, so cyclic JS state
 //! graphs are traced and reclaimed cleanly by V8 GC (zero `v8::Global` roots).
 
+mod address;
+mod go;
 mod location;
 mod location_members;
 mod navigation_api;
 mod navigation_api_entry;
 mod navigation_api_ops;
 
-pub(crate) use location::set_context_location_url;
+pub(crate) use address::{
+    address_in_attribute, base_url, current_href, current_url, in_window, origin, resolve_url,
+};
+pub(crate) use go::{go_to, leave};
+pub(crate) use location::{address_of_page, set_context_location_url};
 
+use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, clear_global_private_map, get_or_create_global_private_map, get_private,
     get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
@@ -119,12 +126,29 @@ pub(super) struct HistoryEntry {
     pub(super) same_document: bool,
 }
 
+impl HistoryEntry {
+    /// An entry without state.
+    pub(super) fn new(url: String) -> Self {
+        Self {
+            state_id: 0,
+            nav_state_id: 0,
+            nav_id: next_uuid_v4(),
+            nav_key: next_uuid_v4(),
+            url,
+            same_document: true,
+        }
+    }
+}
+
 /// Pure-POD per-context session history stack (zero `v8::Global` handles).
 pub(super) struct HistoryState {
     next_state_id: u32,
     next_nav_state_id: u32,
     pub(super) entries: Vec<HistoryEntry>,
     pub(super) index: usize,
+    /// The `nav_key` of the entry that `back()` and the like go to after the
+    /// scripts that run now. Its place may change until then.
+    heading_for: Option<String>,
     scroll_restoration: ScrollRestoration,
     recent_mutations: VecDeque<Instant>,
 }
@@ -134,18 +158,18 @@ impl HistoryState {
         Self {
             next_state_id: 1,
             next_nav_state_id: 1,
-            entries: vec![HistoryEntry {
-                state_id: 0,
-                nav_state_id: 0,
-                nav_id: next_uuid_v4(),
-                nav_key: next_uuid_v4(),
-                url: initial_url,
-                same_document: true,
-            }],
+            entries: vec![HistoryEntry::new(initial_url)],
             index: 0,
+            heading_for: None,
             scroll_restoration: ScrollRestoration::Auto,
             recent_mutations: VecDeque::new(),
         }
+    }
+
+    /// The place of the entry with this `nav_key`, if it is still there.
+    pub(super) fn index_of(&self, nav_key: &str) -> Option<usize> {
+        let mut entries = self.entries.iter();
+        entries.position(|entry| entry.nav_key == nav_key)
     }
 
     fn alloc_state_id(&mut self) -> u32 {
@@ -188,15 +212,10 @@ impl HistoryState {
         self.next_state_id = 1;
         self.next_nav_state_id = 1;
         self.entries.clear();
-        self.entries.push(HistoryEntry {
-            state_id: 0,
-            nav_state_id: 0,
-            nav_id: next_uuid_v4(),
-            nav_key: next_uuid_v4(),
-            url: "about:blank".to_string(),
-            same_document: true,
-        });
+        self.entries
+            .push(HistoryEntry::new("about:blank".to_string()));
         self.index = 0;
+        self.heading_for = None;
         self.scroll_restoration = ScrollRestoration::Auto;
         self.recent_mutations.clear();
     }
@@ -238,7 +257,45 @@ fn store_state_value(scope: &mut v8::PinScope, state_id: u32, val: v8::Local<v8:
     }
 }
 
-pub(super) fn delete_state_values(scope: &mut v8::PinScope, ids: &[u32]) {
+/// So many entries Chrome keeps, the last ones.
+const MAX_ENTRIES: usize = 50;
+
+/// Make `entry` the current one, after the last one or in its place. What came
+/// after that is gone then, and `back()` counts from the new one.
+pub(super) fn put_entry(
+    scope: &mut v8::PinScope,
+    history: &RefCell<HistoryState>,
+    mut entry: HistoryEntry,
+    is_replace: bool,
+) -> HistoryEntry {
+    let gone = {
+        let history = &mut *history.borrow_mut();
+        let current = &mut history.entries[history.index];
+        if is_replace {
+            entry.nav_key.clone_from(&current.nav_key);
+            vec![std::mem::replace(current, entry.clone())]
+        } else {
+            let mut gone = history.entries.split_off(history.index + 1);
+            history.entries.push(entry.clone());
+            if history.entries.len() > MAX_ENTRIES {
+                gone.push(history.entries.remove(0));
+            }
+            history.index = history.entries.len() - 1;
+            history.heading_for = None;
+            gone
+        }
+    };
+    let state_ids: Vec<_> = gone.iter().map(|entry| entry.state_id).collect();
+    delete_state_values(scope, &state_ids);
+    let nav_state_ids = gone.iter().map(|entry| entry.nav_state_id);
+    let nav_state_ids: Vec<_> = nav_state_ids
+        .filter(|&id| id != entry.nav_state_id)
+        .collect();
+    navigation_api::delete_nav_state_values(scope, &nav_state_ids);
+    entry
+}
+
+fn delete_state_values(scope: &mut v8::PinScope, ids: &[u32]) {
     if ids.is_empty() {
         return;
     }
@@ -302,26 +359,28 @@ fn hist_get_state<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let state_id = hist_state(scope, args.this().into())
-        .and_then(|rc| {
-            let st = rc.borrow();
-            st.entries.get(st.index).map(|e| e.state_id)
+    if hist_state(scope, args.this().into()).is_some() {
+        rv.set(state_of_current_entry(scope));
+    }
+}
+
+/// The `history.state` of the page that `scope` is in.
+pub(super) fn state_of_current_entry<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Value> {
+    let state_id = get_or_create_history_state(scope).and_then(|history| {
+        let history = history.borrow();
+        Some(history.entries.get(history.index)?.state_id)
+    });
+    state_id
+        .filter(|&id| id != 0)
+        .and_then(|id| {
+            let states = get_or_create_global_private_map(scope, PRIV_HISTORY_STATES_MAP)?;
+            let key = v8::Integer::new_from_unsigned(scope, id);
+            states.get(scope, key.into())
         })
-        .unwrap_or(0);
-    if state_id == 0 {
-        rv.set_null();
-        return;
-    }
-    if let Some(map) = get_or_create_global_private_map(scope, PRIV_HISTORY_STATES_MAP) {
-        let key = v8::Integer::new_from_unsigned(scope, state_id);
-        if let Some(val) = map.get(scope, key.into())
-            && !val.is_undefined()
-        {
-            rv.set(val);
-            return;
-        }
-    }
-    rv.set_null();
+        .filter(|state| !state.is_undefined())
+        .unwrap_or_else(|| v8::null(scope).into())
 }
 
 fn mutate_state_entry<'s>(
@@ -375,7 +434,7 @@ fn mutate_state_entry<'s>(
     // Backfill the initial entry URL when `HistoryState` was created (or reset)
     // before `Page::navigate` / `location.href = ...` set the document URL, so
     // `history.back()` returns `location` to the initial document URL.
-    let pre_href = location::current_href(scope);
+    let pre_href = current_href(scope);
     if pre_href != "about:blank" {
         let mut st = rc.borrow_mut();
         if st.entries.len() == 1 && st.index == 0 && st.entries[0].url == "about:blank" {
@@ -399,62 +458,18 @@ fn mutate_state_entry<'s>(
         pre_href
     };
 
-    let (new_id, pruned_ids, pruned_nav_ids) = {
-        let mut st = rc.borrow_mut();
-        let state_id = if cloned_val.is_null() {
-            0
-        } else {
-            st.alloc_state_id()
-        };
-        let mut pruned = Vec::new();
-        let mut pruned_nav = Vec::new();
-        if is_push {
-            let cut = st.index + 1;
-            if cut < st.entries.len() {
-                for old in st.entries.drain(cut..) {
-                    pruned.push(old.state_id);
-                    pruned_nav.push(old.nav_state_id);
-                }
-            }
-            let entry = HistoryEntry {
-                state_id,
-                nav_state_id: 0,
-                nav_id: next_uuid_v4(),
-                nav_key: next_uuid_v4(),
-                url: resolved_url,
-                same_document: true,
-            };
-            st.entries.push(entry);
-            st.index = st.entries.len() - 1;
-        } else {
-            let cur_idx = st.index;
-            let (keep_key, keep_nav_state) = st
-                .entries
-                .get(cur_idx)
-                .map(|e| (e.nav_key.clone(), e.nav_state_id))
-                .unwrap_or_else(|| (next_uuid_v4(), 0));
-            let entry = HistoryEntry {
-                state_id,
-                nav_state_id: keep_nav_state,
-                nav_id: next_uuid_v4(),
-                nav_key: keep_key,
-                url: resolved_url,
-                same_document: true,
-            };
-            if let Some(slot) = st.entries.get_mut(cur_idx) {
-                pruned.push(slot.state_id);
-                *slot = entry;
-            } else {
-                st.entries.push(entry);
-                st.index = 0;
-            }
+    let mut entry = HistoryEntry::new(resolved_url);
+    {
+        let mut history = rc.borrow_mut();
+        if !cloned_val.is_null() {
+            entry.state_id = history.alloc_state_id();
         }
-        (state_id, pruned, pruned_nav)
-    };
-
-    delete_state_values(scope, &pruned_ids);
-    navigation_api::delete_nav_state_values(scope, &pruned_nav_ids);
-    store_state_value(scope, new_id, cloned_val);
+        if !is_push && let Some(last) = history.entries.get(history.index) {
+            entry.nav_state_id = last.nav_state_id;
+        }
+    }
+    store_state_value(scope, entry.state_id, cloned_val);
+    put_entry(scope, &rc, entry, !is_push);
     navigation_api::notify_entry_change(
         scope,
         Some(if is_push { "push" } else { "replace" }),
@@ -478,35 +493,14 @@ fn hist_replace_state<'s>(
     mutate_state_entry(scope, args, "replaceState", false);
 }
 
-fn hist_move_by(scope: &mut v8::PinScope, this: v8::Local<v8::Object>, delta: i64) {
-    let Some(rc) = hist_state(scope, this.into()) else {
-        return;
-    };
-    let prev_nav_entry = navigation_api::snapshot_current_entry(scope);
-    let target_url = {
-        let mut st = rc.borrow_mut();
-        let next = st.index as i64 + delta;
-        if next >= 0 && (next as usize) < st.entries.len() {
-            st.index = next as usize;
-            Some(st.entries[st.index].url.clone())
-        } else {
-            None
-        }
-    };
-    if let Some(u) = target_url {
-        if !u.is_empty() && u != "about:blank" {
-            let _ = location::silent_update_from_history(scope, &u);
-        }
-        navigation_api::notify_entry_change(scope, Some("traverse"), prev_nav_entry);
-    }
-}
-
 fn hist_back<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    hist_move_by(scope, args.this(), -1);
+    if hist_state(scope, args.this().into()).is_some() {
+        go::traverse_later(scope, -1);
+    }
 }
 
 fn hist_forward<'s>(
@@ -514,7 +508,9 @@ fn hist_forward<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    hist_move_by(scope, args.this(), 1);
+    if hist_state(scope, args.this().into()).is_some() {
+        go::traverse_later(scope, 1);
+    }
 }
 
 fn hist_go<'s>(
@@ -522,13 +518,17 @@ fn hist_go<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let delta = if args.length() >= 1 && !args.get(0).is_undefined() {
-        args.get(0).int32_value(scope).unwrap_or(0) as i64
-    } else {
-        0
+    let Some(delta) = args.get(0).int32_value(scope) else {
+        return;
     };
-    if delta != 0 {
-        hist_move_by(scope, args.this(), delta);
+    if hist_state(scope, args.this().into()).is_none() {
+        return;
+    }
+    if delta == 0 {
+        let here = current_href(scope);
+        leave(scope, PendingNavigation::assign(here, "reload"));
+    } else {
+        go::traverse_later(scope, delta);
     }
 }
 
@@ -545,7 +545,7 @@ fn get_or_create_history<'s>(
     {
         return Some(obj);
     }
-    let initial_url = location::current_href(scope);
+    let initial_url = current_href(scope);
     let state = Rc::new(RefCell::new(HistoryState::new(initial_url)));
     let inst = WebIdlStore::new_instance(scope, InterfaceId::History, state)?;
     set_private(scope, global, PRIV_HISTORY_INST, inst.into());

@@ -10,16 +10,16 @@
 //! - Raw file bytes, base64 payloads, and cookies are NEVER logged.
 
 use crate::dom::NodeId;
-use crate::js_runtime::extensions::fetch_ext::{FetchState, fetch_client};
+use crate::js_runtime::extensions::fetch_ext::client_of;
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::webidl::blob::{new_file, new_file_list};
-use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string};
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
 use crate::js_runtime::webidl::dom::forms::validity::is_disabled_or_in_disabled_fieldset;
 use crate::js_runtime::webidl::dom::forms::{input_type_of, set_input_files_native};
 use crate::js_runtime::webidl::dom::wrapper::try_node_id;
 use crate::js_runtime::webidl::events::new_event;
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::net::download::{DownloadInput, DownloadInterceptor, decode_data_url_for_download};
 use crate::net::{HttpClient, intercept_hooks};
 use crate::page::Page;
@@ -339,7 +339,6 @@ impl Page {
         let file_count = decoded.len();
         let file_names: Vec<String> = decoded.iter().map(|f| f.name.clone()).collect();
 
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.pause_ambient_humanize();
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.await_selector_if_requested(&selector, timeout).await?;
@@ -532,10 +531,7 @@ fn resolve_download_env(scope: &mut v8::PinScope) -> Option<DownloadEnv> {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let (client, tab_id, downloads) = {
         let op_state = op_state_rc.borrow();
-        let client = op_state
-            .try_borrow::<FetchState>()
-            .and_then(|fs| fs.client.clone())
-            .or_else(fetch_client);
+        let client = client_of(&op_state);
         let binding = op_state.try_borrow::<TabContextBinding>().cloned();
         let tab_id = binding
             .as_ref()
@@ -624,10 +620,12 @@ pub(crate) fn trigger_anchor_download(
         return;
     }
 
-    let resolved = resolve_reflected_url(scope, trimmed);
-    if !(resolved.starts_with("http://") || resolved.starts_with("https://")) {
+    let Some(resolved) = resolve_url(scope, trimmed)
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(String::from)
+    else {
         return;
-    }
+    };
     let Some(http_client) = client else {
         return;
     };

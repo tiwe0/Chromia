@@ -6,7 +6,7 @@
 //! Safety & GC invariants:
 //! - Zero `unsafe`, zero `#[allow(`, zero JS `eval` / `Script::compile`.
 //! - Zero instance-held `v8::Global` GC-cycle roots: all per-realm baseline
-//!   sets/maps (`PRIV_BASELINE_KEYS`, `PRIV_BASELINE_WIN_ON`,
+//!   lists/maps (`PRIV_BASELINE_KEYS`, `PRIV_BASELINE_WIN_ON`,
 //!   `PRIV_BASELINE_DOC_ON`) live in `v8::Private` slots on `globalThis` traced
 //!   by V8 GC; `StealthCleanupTemplates` holds only isolate-lifetime
 //!   `v8::FunctionTemplate`s and pure-POD `StdRng`.
@@ -15,7 +15,8 @@
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::native_fns::install_native_fp_tostring_in_current_context;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, make_resolved_promise, set_private, to_rust_string, v8_str,
+    define_interface_on_global, get_private, get_prop, make_resolved_promise, set_private,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::{BehaviorProfile, DeviceClass};
@@ -30,8 +31,8 @@ const PRIV_OP_BEHAVIOR_RANDOM: &str = "__bo_op_behavior_random__";
 const PRIV_BASELINE_KEYS: &str = "__bo_globals_baseline_keys__";
 const PRIV_BASELINE_WIN_ON: &str = "__bo_globals_baseline_win_on__";
 const PRIV_BASELINE_DOC_ON: &str = "__bo_globals_baseline_doc_on__";
-
-const BASELINE_ALWAYS_KEEP: &[&str] = &[];
+/// Marks the global object if interfaces are not to be restored.
+const PRIV_KEEP_INTERFACES: &str = "__bo_keep_interfaces__";
 
 const INTERNAL_GLOBALS_TO_PURGE: &[&str] = &[
     "Deno",
@@ -95,7 +96,7 @@ impl Default for StealthCleanupState {
     }
 }
 
-fn read_stealth_flags(scope: &v8::PinScope) -> (bool, bool) {
+pub(super) fn read_stealth_flags(scope: &v8::PinScope) -> (bool, bool) {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let borrowed = op_state_rc.borrow();
     borrowed
@@ -111,8 +112,8 @@ fn read_stealth_flags(scope: &v8::PinScope) -> (bool, bool) {
 }
 
 fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::WorkerNavigator).is_some()
-        && WebIdlStore::get_template(scope, InterfaceId::Navigator).is_none()
+    WebIdlStore::is_registered(scope, InterfaceId::WorkerNavigator)
+        && !WebIdlStore::is_registered(scope, InterfaceId::Navigator)
 }
 
 fn get_or_build_tmpl<'s>(
@@ -305,73 +306,24 @@ fn ios_request_permission_cb<'s>(
     }
 }
 
-/// Attach `requestPermission()` directly onto a materialized
-/// `DeviceMotionEvent` / `DeviceOrientationEvent` constructor when the active
-/// profile is `DeviceClass::MobileIOS` (called lazily by `webidl::lazy` so
-/// boot never eagerly materializes `LazyGroup::EventsUi`).
-pub(crate) fn maybe_attach_ios_request_permission(
-    scope: &mut v8::PinScope,
-    ctor: v8::Local<v8::Object>,
-) {
-    if is_worker_realm(scope) {
-        return;
-    }
-    let (_, is_ios) = read_stealth_flags(scope);
-    let Some(req_k) = v8_str(scope, "requestPermission") else {
-        return;
-    };
-    if !is_ios {
-        let _ = ctor.delete(scope, req_k.into());
-        return;
-    }
-    if ctor.has_own_property(scope, req_k.into()) == Some(true) {
-        return;
-    }
-    if let Some(tmpl) = get_or_build_tmpl(
-        scope,
-        |s| s.ios_request_perm_tmpl.clone(),
-        |s, g| s.ios_request_perm_tmpl = Some(g),
-        ios_request_permission_cb,
-        0,
-        "requestPermission",
-    ) && let Some(func) = tmpl.get_function(scope)
-    {
-        func.set_name(req_k);
-        let _ = ctor.define_own_property(
-            scope,
-            req_k.into(),
-            func.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-}
-
 /// Expose iOS 13+ `Device{Motion,Orientation}Event.requestPermission()` strictly
 /// on `DeviceClass::MobileIOS` Window realms and remove them on all other
-/// profiles (lazy-safe: skips unmaterialized `EventsUi` groups without forcing
-/// eager template creation).
+/// profiles.
 pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
     if is_worker_realm(scope) {
         return;
     }
-    if !crate::js_runtime::webidl::lazy::is_group_materialized(
-        scope,
-        crate::js_runtime::webidl::lazy::LazyGroup::EventsUi,
-    ) {
-        return;
-    }
     let (_, is_ios) = read_stealth_flags(scope);
+    let was_ios = WebIdlStore::try_clone_module_rc::<StealthCleanupState>(scope)
+        .is_some_and(|state| state.borrow().ios_request_perm_tmpl.is_some());
+    if !is_ios && !was_ios {
+        return; // nothing to remove, and looking would create the interfaces
+    }
     let global = scope.get_current_context().global(scope);
     let Some(req_k) = v8_str(scope, "requestPermission") else {
         return;
     };
     for ctor_name in ["DeviceMotionEvent", "DeviceOrientationEvent"] {
-        let Some(k) = v8_str(scope, ctor_name) else {
-            continue;
-        };
-        if global.has_own_property(scope, k.into()) != Some(true) {
-            continue;
-        }
         let Some(ctor) = get_prop(scope, global, ctor_name)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         else {
@@ -381,7 +333,26 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
             let _ = ctor.delete(scope, req_k.into());
             continue;
         }
-        maybe_attach_ios_request_permission(scope, ctor);
+        if get_prop(scope, ctor, "requestPermission").is_some_and(|v| v.is_function()) {
+            continue;
+        }
+        if let Some(tmpl) = get_or_build_tmpl(
+            scope,
+            |s| s.ios_request_perm_tmpl.clone(),
+            |s, g| s.ios_request_perm_tmpl = Some(g),
+            ios_request_permission_cb,
+            0,
+            "requestPermission",
+        ) && let Some(func) = tmpl.get_function(scope)
+        {
+            func.set_name(req_k);
+            let _ = ctor.define_own_property(
+                scope,
+                req_k.into(),
+                func.into(),
+                v8::PropertyAttribute::DONT_ENUM,
+            );
+        }
     }
 }
 
@@ -389,40 +360,42 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
 // Native `v8::Private`-backed Globals Baseline & Warm-Reuse Reaper
 // ---------------------------------------------------------------------------
 
-/// Fast zero-allocation check for whether a V8 string starts with ASCII `"on"`.
-#[inline]
-fn v8_str_starts_with_on(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> bool {
-    let Ok(s) = v8::Local::<v8::String>::try_from(val) else {
+/// All own string and symbol keys of `target`, including non-enumerable ones.
+fn own_keys<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    let args = v8::GetPropertyNamesArgs {
+        mode: v8::KeyCollectionMode::OwnOnly,
+        property_filter: v8::PropertyFilter::ALL_PROPERTIES,
+        index_filter: v8::IndexFilter::IncludeIndices,
+        key_conversion: v8::KeyConversionMode::ConvertToString,
+    };
+    target.get_own_property_names(scope, args)
+}
+
+/// Whether a property key starts with `on`, without copying the whole string.
+fn is_on_handler_name(scope: &mut v8::PinScope, key: v8::Local<v8::Value>) -> bool {
+    let Ok(name) = v8::Local::<v8::String>::try_from(key) else {
         return false;
     };
-    if s.length() < 2 {
-        return false;
-    }
-    let mut buf = [0u16; 2];
-    s.write_v2(scope, 0, &mut buf, v8::WriteFlags::empty());
-    buf[0] == u16::from(b'o') && buf[1] == u16::from(b'n')
+    let mut start = [0u16; 2];
+    name.write_v2(scope, 0, &mut start, v8::WriteFlags::empty());
+    start == [u16::from(b'o'), u16::from(b'n')]
 }
 
 fn snapshot_on_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<v8::Object>,
+    keys: v8::Local<v8::Array>,
 ) -> v8::Local<'s, v8::Map> {
     let map = v8::Map::new(scope);
-    let args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::SKIP_SYMBOLS,
-        index_filter: v8::IndexFilter::SkipIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
-    };
     v8::tc_scope!(let tc, scope);
-    let Some(names) = target.get_own_property_names(tc, args) else {
-        return map;
-    };
-    for i in 0..names.length() {
-        let Some(k) = names.get_index(tc, i) else {
+    for i in 0..keys.length() {
+        let Some(k) = keys.get_index(tc, i) else {
             continue;
         };
-        if !v8_str_starts_with_on(tc, k) {
+        if !is_on_handler_name(tc, k) {
             continue;
         }
         v8::tc_scope!(let inner, tc);
@@ -438,21 +411,15 @@ fn restore_on_handlers(
     target: v8::Local<v8::Object>,
     baseline: v8::Local<v8::Map>,
 ) {
-    let args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::SKIP_SYMBOLS,
-        index_filter: v8::IndexFilter::SkipIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
-    };
-    v8::tc_scope!(let tc, scope);
-    let Some(names) = target.get_own_property_names(tc, args) else {
+    let Some(keys) = own_keys(scope, target) else {
         return;
     };
-    for i in 0..names.length() {
-        let Some(k) = names.get_index(tc, i) else {
+    v8::tc_scope!(let tc, scope);
+    for i in 0..keys.length() {
+        let Some(k) = keys.get_index(tc, i) else {
             continue;
         };
-        if !v8_str_starts_with_on(tc, k) {
+        if !is_on_handler_name(tc, k) {
             continue;
         }
         v8::tc_scope!(let inner, tc);
@@ -479,69 +446,88 @@ fn restore_on_handlers(
     }
 }
 
-/// Snapshot all current own string + symbol keys on `globalThis` (plus engine
-/// instrumentation allowlist) and `on*` handler values on `globalThis` and
-/// `document` into cycle-free `v8::Private` slots on `globalThis` in a single
-/// zero-allocation pass (never invokes lazy data property getters).
+/// Snapshot all current own string + symbol keys on `globalThis` and `on*`
+/// handler values on `globalThis` and `document` into cycle-free `v8::Private`
+/// slots on `globalThis`.
 pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-    let seen = v8::Map::new(scope);
-    let win_on = v8::Map::new(scope);
-    let marker: v8::Local<v8::Value> = v8::Boolean::new(scope, true).into();
-    for &keep in BASELINE_ALWAYS_KEEP {
-        if let Some(s) = v8_str(scope, keep) {
-            let _ = seen.set(scope, s.into(), marker);
-        }
-    }
-    let prop_args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::ALL_PROPERTIES,
-        index_filter: v8::IndexFilter::IncludeIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
+    let Some(keys) = own_keys(scope, global) else {
+        return;
     };
-    if let Some(keys) = global.get_own_property_names(scope, prop_args) {
-        for i in 0..keys.length() {
-            let Some(k) = keys.get_index(scope, i) else {
-                continue;
-            };
-            let _ = seen.set(scope, k, marker);
-            if v8_str_starts_with_on(scope, k) {
-                v8::tc_scope!(let tc, scope);
-                if let Some(val) = global.get(tc, k) {
-                    let _ = win_on.set(tc, k, val);
-                }
-            }
-        }
-    }
-    set_private(scope, global, PRIV_BASELINE_KEYS, seen.into());
+    // Kept as the plain list: most pages are never reset, so that building a
+    // set of 1,200 names is left to `baseline_keys`.
+    set_private(scope, global, PRIV_BASELINE_KEYS, keys.into());
+
+    let win_on = snapshot_on_handlers(scope, global, keys);
     set_private(scope, global, PRIV_BASELINE_WIN_ON, win_on.into());
 
     if let Some(doc) =
         get_prop(scope, global, "document").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(doc_keys) = own_keys(scope, doc)
     {
-        let doc_on = snapshot_on_handlers(scope, doc);
+        let doc_on = snapshot_on_handlers(scope, doc, doc_keys);
         set_private(scope, global, PRIV_BASELINE_DOC_ON, doc_on.into());
     }
 }
 
-/// Delete all page-added string + symbol properties on `globalThis` not in the
-/// marked baseline and restore mutated `on*` handlers on `globalThis` and
-/// `document`. Returns the number of deleted properties.
-pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
+/// The keys that `globalThis` had when the first page started.
+fn baseline_keys<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Set>> {
     let global = scope.get_current_context().global(scope);
-    let Some(seen) = get_private(scope, global, PRIV_BASELINE_KEYS)
-        .and_then(|v| v8::Local::<v8::Map>::try_from(v).ok())
-    else {
+    let keys = get_private(scope, global, PRIV_BASELINE_KEYS)?;
+    let keys = v8::Local::<v8::Array>::try_from(keys).ok()?;
+    let set = v8::Set::new(scope);
+    for i in 0..keys.length() {
+        if let Some(key) = keys.get_index(scope, i) {
+            let _ = set.add(scope, key);
+        }
+    }
+    Some(set)
+}
+
+/// Leave the interfaces alone when the page is reset. An init script may have
+/// replaced some, and it does not run again.
+pub(crate) fn keep_interfaces(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    let is_secure = read_stealth_flags(scope).0;
+    let is_secure = v8::Boolean::new(scope, is_secure);
+    set_private(scope, global, PRIV_KEEP_INTERFACES, is_secure.into());
+}
+
+/// Whether the page was a secure context when its init script ran, if it has one.
+pub(super) fn kept_interfaces(scope: &mut v8::PinScope) -> Option<bool> {
+    let global = scope.get_current_context().global(scope);
+    let was_secure = get_private(scope, global, PRIV_KEEP_INTERFACES)?;
+    was_secure.is_boolean().then(|| was_secure.is_true())
+}
+
+/// Put the interfaces back that the last page has replaced or deleted. Those
+/// that only a secure context has are left to `apply_secure_context`.
+pub(super) fn restore_interfaces(scope: &mut v8::PinScope) {
+    WebIdlStore::begin_page(scope);
+    let Some(baseline) = baseline_keys(scope) else {
+        return;
+    };
+    for (name, id) in WebIdlStore::interface_names(scope) {
+        if let Some(key) = v8_str(scope, name)
+            && baseline.has(scope, key.into()) == Some(true)
+        {
+            define_interface_on_global(scope, name, id);
+        }
+    }
+}
+
+/// Delete all string + symbol properties of `globalThis` that are not in the
+/// marked baseline. Returns their number.
+///
+/// This comes before `webidl::reset_for_reuse`: a page that was no secure
+/// context at first has got interfaces after the baseline, and may need them.
+pub fn remove_page_globals(scope: &mut v8::PinScope) -> u32 {
+    let global = scope.get_current_context().global(scope);
+    let Some(seen) = baseline_keys(scope) else {
         return 0;
     };
-    let prop_args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::ALL_PROPERTIES,
-        index_filter: v8::IndexFilter::IncludeIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
-    };
     let mut removed = 0u32;
-    if let Some(keys) = global.get_own_property_names(scope, prop_args) {
+    if let Some(keys) = own_keys(scope, global) {
         for i in 0..keys.length() {
             let Some(k) = keys.get_index(scope, i) else {
                 continue;
@@ -555,6 +541,14 @@ pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
             }
         }
     }
+    removed
+}
+
+/// Give the `on*` handlers of `globalThis` and `document` the values that they
+/// had at the baseline. This comes after `webidl::reset_for_reuse`, which
+/// removes them.
+pub fn restore_page_handlers(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
     if let Some(win_on) = get_private(scope, global, PRIV_BASELINE_WIN_ON)
         .and_then(|v| v8::Local::<v8::Map>::try_from(v).ok())
     {
@@ -566,16 +560,6 @@ pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
             .and_then(|v| v8::Local::<v8::Map>::try_from(v).ok()),
     ) {
         restore_on_handlers(scope, doc, doc_on);
-    }
-    removed
-}
-
-fn ensure_baseline_seeded(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let already_seeded = get_private(scope, global, PRIV_BASELINE_KEYS)
-        .is_some_and(|v| v8::Local::<v8::Map>::try_from(v).is_ok());
-    if !already_seeded {
-        mark_globals_baseline(scope);
     }
 }
 
@@ -604,31 +588,23 @@ pub fn purge_internal_globals(scope: &mut v8::PinScope) {
     }
 }
 
-/// Streamlined cleanup invoked from `webidl::install_all_for_runtime` once
-/// `install_stealth_slots` and `apply_secure_context` have already executed
-/// (eliminates duplicate `apply_secure_context` and `install_stealth_slots`
-/// passes during cold boot).
-pub(crate) fn run_cleanup_after_bootstrap(scope: &mut v8::PinScope, is_worker: bool) {
-    if !is_worker {
-        apply_ios_device_event_permissions(scope);
-    }
-    purge_internal_globals(scope);
-    ensure_baseline_seeded(scope);
-}
-
 /// Execute full post-install native cleanup for a Window or Worker realm:
 /// 1. Ensures native `Function.prototype.toString` and stealth behavioral slots
 ///    are installed (capturing `op_behavior_random` before `Deno` is purged).
 /// 2. Applies `[SecureContext]` gating across all native WebIDL subsystems.
 /// 3. Applies iOS 13+ `Device{Motion,Orientation}Event.requestPermission` gating.
 /// 4. Purges `Deno` and all internal/retired bootstrap hooks from `globalThis`.
-/// 5. Installs `__markGlobalsBaseline` / `__resetPageGlobals` and seeds the
-///    initial baseline once (idempotent across repeated calls).
+///
+/// It takes no globals baseline: the page does, after its last own change to
+/// `globalThis` and before the first script of the site.
 pub fn run_cleanup(scope: &mut v8::PinScope, is_worker: bool) {
     install_stealth_slots(scope);
     let (is_secure, _) = read_stealth_flags(scope);
-    crate::js_runtime::webidl::apply_secure_context(scope, is_secure);
-    run_cleanup_after_bootstrap(scope, is_worker);
+    crate::js_runtime::webidl::apply_secure_context_to_new_realm(scope, is_secure);
+    if !is_worker {
+        apply_ios_device_event_permissions(scope);
+    }
+    purge_internal_globals(scope);
 }
 
 /// Re-apply profile-conditional device-event permissions and defensive internal

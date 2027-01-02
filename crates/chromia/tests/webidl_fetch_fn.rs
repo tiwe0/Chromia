@@ -16,7 +16,6 @@ use chromia::js_runtime::extensions::fetch_ext::{
 };
 use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::state::DomState;
@@ -41,7 +40,6 @@ fn build_wave6_runtime_with_url(is_worker: bool, base_url: Option<Url>) -> JsRun
             console_extension::init(),
             crypto_extension::init(),
             dom_extension::init(),
-            timer_extension::init(),
             stealth_extension::init(),
             fetch_extension::init(),
             worker_extension::init(),
@@ -59,7 +57,6 @@ fn build_wave6_runtime_with_url(is_worker: bool, base_url: Option<Url>) -> JsRun
             dom_state = dom_state.with_base_url(u);
         }
         s.put(dom_state);
-        s.put(TimerState::new());
         s.put(PerfState::new());
         s.put(StealthState::new_with_flags(None, false, true));
         s.put(FetchState::new(Some(client)));
@@ -510,7 +507,7 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
     assert_eq!(res["ok"], true, "res={res}");
     assert!(
         elapsed < std::time::Duration::from_secs(2),
-        "aborted 10s fetch must unref op_fetch and settle promptly, took {elapsed:?}"
+        "an aborted 10s fetch must end and settle promptly, took {elapsed:?}"
     );
     let v = &res["value"];
     assert_eq!(v["jGet"]["method"], "GET");
@@ -613,7 +610,7 @@ async fn fetch_abort_signal_pre_and_midflight() {
             preDefaultName = e.name;
         }}
 
-        // 3. Mid-flight abort on 10s hanging HTTP endpoint (must unref op_fetch!)
+        // 3. Mid-flight abort on 10s hanging HTTP endpoint (must end the request!)
         const ac1 = new AbortController();
         const pSlow = fetch(BASE + '/hang', {{ signal: ac1.signal }});
         setTimeout(() => ac1.abort('cancelled-midflight'), 30);
@@ -646,7 +643,7 @@ async fn fetch_abort_signal_pre_and_midflight() {
     assert_eq!(res["ok"], true, "res={res}");
     assert!(
         elapsed < std::time::Duration::from_secs(2),
-        "aborted 10s fetch must unref op_fetch and settle promptly, took {elapsed:?}"
+        "an aborted 10s fetch must end and settle promptly, took {elapsed:?}"
     );
     let v = &res["value"];
     assert_eq!(v["preReason"], "my-reason");
@@ -689,12 +686,12 @@ async fn drain_csp_violations_and_data_csp_block() {
                 disposition: e.disposition,
             });
         });
-        const dataResp = await fetch('data:text/plain,blocked');
-        return {
-            dataStatus: dataResp.status,
-            dataType: dataResp.type,
-            dataOk: dataResp.ok,
-        };
+        try {
+            await fetch('data:text/plain,blocked');
+            return 'not blocked';
+        } catch (error) {
+            return String(error);
+        }
         "#,
     )
     .await;
@@ -707,10 +704,7 @@ async fn drain_csp_violations_and_data_csp_block() {
     clear_csp_policy();
 
     assert_eq!(res["ok"], true, "res={res}");
-    let v = &res["value"];
-    assert_eq!(v["dataStatus"], 0);
-    assert_eq!(v["dataType"], "opaque");
-    assert_eq!(v["dataOk"], false);
+    assert_eq!(res["value"], "TypeError: Failed to fetch");
     let events = events_res["value"].as_array().unwrap();
     assert!(events.len() >= 2, "expected >=2 SPV events, got {events:?}");
     assert_eq!(events[0]["isSpv"], true);
@@ -723,18 +717,18 @@ async fn drain_csp_violations_and_data_csp_block() {
 async fn fetch_child_realm_and_gc_reclamation() {
     let mut rt = build_wave6_runtime(false);
 
-    // 1. Child realm created AFTER `Deno` was deleted inherits captured ops.
-    let child_ok = {
-        let main_ctx = rt.main_context();
-        let child_ctx_global = {
-            v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
-            let child_ctx = v8::Context::new(scope, Default::default());
-            {
-                let child_scope = &mut v8::ContextScope::new(scope, child_ctx);
-                webidl::install_in_current_context(child_scope);
-            }
-            v8::Global::new(scope, child_ctx)
-        };
+    // 1. Child realm created AFTER `Deno` was deleted.
+    let main_ctx = rt.main_context();
+    let child_ctx_global = {
+        v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
+        let child_ctx = v8::Context::new(scope, Default::default());
+        {
+            let child_scope = &mut v8::ContextScope::new(scope, child_ctx);
+            webidl::install_in_current_context(child_scope);
+        }
+        v8::Global::new(scope, child_ctx)
+    };
+    let has_fetch = {
         v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
         let child_local = v8::Local::new(scope, &child_ctx_global);
         let child_scope = &mut v8::ContextScope::new(scope, child_local);
@@ -751,16 +745,23 @@ async fn fetch_child_realm_and_gc_reclamation() {
         .unwrap();
         let script = v8::Script::compile(child_scope, src, None).unwrap();
         let val = script.run(child_scope).unwrap();
-        child_scope.perform_microtask_checkpoint();
+        val.boolean_value(child_scope)
+    };
+    assert!(has_fetch);
+    rt.run_event_loop(PollEventLoopOptions::default())
+        .await
+        .unwrap();
+    let out = {
+        v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
+        let child_local = v8::Local::new(scope, &child_ctx_global);
+        let child_scope = &mut v8::ContextScope::new(scope, child_local);
         let out_k = v8::String::new(child_scope, "__childOut").unwrap();
         let g = child_local.global(child_scope);
-        let out = g
-            .get(child_scope, out_k.into())
+        g.get(child_scope, out_k.into())
             .unwrap()
-            .to_rust_string_lossy(child_scope);
-        (val.boolean_value(child_scope), out)
+            .to_rust_string_lossy(child_scope)
     };
-    assert_eq!(child_ok, (true, "child-blob".to_string()));
+    assert_eq!(out, "child-blob");
 
     // 2. 100 cyclic fetch/AbortController/Response graphs must be collected by GC.
     let baseline = {

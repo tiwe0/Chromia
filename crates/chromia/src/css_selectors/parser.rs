@@ -1,854 +1,642 @@
-use crate::css_parser::{Token, TokenKind, Tokenizer, resolve_escapes};
-use crate::css_selectors::ast::*;
-use crate::css_selectors::error::SelectorParseError;
-use crate::css_selectors::nth::parse_nth;
+//! Reads selectors as Chrome does, whose answers are in
+//! `tests/chrome/selectors.json` and `tests/chrome/pseudo_elements.json`.
+
+use super::ast::*;
+use super::error::SelectorParseError;
+use super::{attribute, nth, pseudo, specificity};
+use crate::css_parser::{MAX_NESTING, Token, TokenKind, Tokenizer, resolve_escapes};
+use std::borrow::Cow;
+use std::sync::Arc;
+
+type Result<T> = std::result::Result<T, SelectorParseError>;
 
 /// Parse a comma-separated selector list.
-pub fn parse_selector_list(input: &str) -> Result<SelectorList, SelectorParseError> {
-    let mut parser = SelectorParser::new(input);
-    parser.parse_selector_list()
+pub fn parse_selector_list(input: &str) -> Result<SelectorList> {
+    read(input, Surroundings::default(), |parser| parser.list())
+}
+
+/// The same for the tokens of such a list.
+pub(crate) fn read_selector_list(tokens: &[Token<'_>]) -> Result<SelectorList> {
+    read_tokens(tokens, Surroundings::default(), |parser| parser.list())
 }
 
 /// Parse a forgiving selector list (invalid selectors are dropped).
 /// Used for `:is()`, `:where()`.
 pub fn parse_selector_list_forgiving(input: &str) -> SelectorList {
-    let mut parser = SelectorParser::new(input);
-    parser.parse_selector_list_forgiving()
+    read(input, Surroundings::default(), |parser| {
+        parser.forgiving_list()
+    })
+    .unwrap_or_default()
 }
 
-struct SelectorParser<'a> {
-    tokens: Vec<Token<'a>>,
-    pos: usize,
+/// Whether `input` is one selector that is known in all its parts. This is what
+/// `selector()` of `CSS.supports()` and `@supports` asks, where not even
+/// `:is()` forgives.
+pub(crate) fn is_supported(input: &str) -> bool {
+    let strict = Surroundings {
+        is_strict: true,
+        ..Default::default()
+    };
+    read(input, strict, |parser| parser.only()).is_ok()
 }
 
-impl<'a> SelectorParser<'a> {
-    fn new(input: &'a str) -> Self {
-        let tokens: Vec<Token<'a>> = Tokenizer::new(input).collect();
-        Self { tokens, pos: 0 }
-    }
+fn read<T>(
+    input: &str,
+    surroundings: Surroundings,
+    read: impl FnOnce(&mut Parser<'_, '_, '_>) -> Result<T>,
+) -> Result<T> {
+    let tokens: Vec<Token> = Tokenizer::new(input).collect();
+    read_tokens(&tokens, surroundings, read)
+}
 
-    fn from_tokens(tokens: Vec<Token<'a>>) -> Self {
-        Self { tokens, pos: 0 }
-    }
+fn read_tokens<T>(
+    tokens: &[Token<'_>],
+    surroundings: Surroundings,
+    read: impl FnOnce(&mut Parser<'_, '_, '_>) -> Result<T>,
+) -> Result<T> {
+    read(&mut Parser {
+        tokens,
+        surroundings,
+        components: &mut Vec::new(),
+    })
+}
 
-    fn current_kind(&self) -> TokenKind<'a> {
-        if self.pos < self.tokens.len() {
-            self.tokens[self.pos].kind.clone()
-        } else {
-            TokenKind::Eof
-        }
-    }
+/// What the functions around a selector ask of it.
+#[derive(Clone, Copy, Default)]
+struct Surroundings {
+    /// How many there are.
+    depth: usize,
+    /// `:is()`, `:not()` and others hold no pseudo-elements.
+    no_pseudo_elements: bool,
+    /// `:host()` and others hold no combinators.
+    no_combinators: bool,
+    /// `:has()` holds no other `:has()`.
+    no_has: bool,
+    /// Nothing unknown is forgiven.
+    is_strict: bool,
+    /// The pseudo-element before the function, as in `::part(a):not(:hover)`.
+    behind: Option<&'static str>,
+}
 
-    fn current_token(&self) -> Option<&Token<'a>> {
-        self.tokens.get(self.pos)
+struct Parser<'p, 't, 'a> {
+    /// What is left to read.
+    tokens: &'t [Token<'a>],
+    surroundings: Surroundings,
+    /// The parts of the selectors that are being read, from left to right. They
+    /// move on to where they belong as soon as their number is known.
+    components: &'p mut Vec<Component>,
+}
+
+/// What stands before the `|` of a name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Namespace {
+    /// There is no `|`.
+    Unsaid,
+    Any,
+    None,
+}
+
+impl<'t, 'a> Parser<'_, 't, 'a> {
+    fn peek(&self) -> &'t TokenKind<'a> {
+        self.tokens.first().map_or(&TokenKind::Eof, |t| &t.kind)
     }
 
     fn advance(&mut self) {
-        if self.pos < self.tokens.len() {
-            self.pos += 1;
-        }
+        self.tokens = self.tokens.get(1..).unwrap_or_default();
     }
 
-    fn skip_whitespace(&mut self) {
-        while matches!(self.current_kind(), TokenKind::Whitespace) {
+    /// Goes on behind the next token if it is `kind`.
+    fn take(&mut self, kind: &TokenKind) -> bool {
+        let is_next = self.peek() == kind;
+        if is_next {
             self.advance();
         }
+        is_next
     }
 
-    fn is_eof(&self) -> bool {
-        self.pos >= self.tokens.len()
+    fn skip_space(&mut self) {
+        while self.take(&TokenKind::Whitespace) {}
     }
 
-    fn parse_selector_list(&mut self) -> Result<SelectorList, SelectorParseError> {
-        let mut selectors = Vec::new();
-        self.skip_whitespace();
+    fn take_ident(&mut self) -> Option<Cow<'a, str>> {
+        let TokenKind::Ident(name) = self.peek() else {
+            return None;
+        };
+        self.advance();
+        Some(resolve_escapes(name))
+    }
 
-        if self.is_eof() {
-            return Err(SelectorParseError::EmptySelector);
+    /// What lies in the bracket that the last token has opened and `end` closes.
+    /// Goes on behind it. As everywhere in CSS, the end of the text closes all
+    /// brackets.
+    fn take_block(&mut self, end: TokenKind) -> &'t [Token<'a>] {
+        let (block, rest) = split_at(self.tokens, &end);
+        self.tokens = rest;
+        block
+    }
+
+    fn unexpected(&self, message: &str) -> SelectorParseError {
+        match self.tokens.first() {
+            Some(token) => SelectorParseError::UnexpectedToken {
+                loc: token.loc,
+                message: message.into(),
+            },
+            None => SelectorParseError::UnexpectedEof,
         }
+    }
 
-        selectors.push(self.parse_complex_selector()?);
+    fn expect_end(&self) -> Result<()> {
+        match self.tokens {
+            [] => Ok(()),
+            _ => Err(self.unexpected("expected the end of the selector")),
+        }
+    }
 
+    /// Everything up to the end: selectors with commas between them.
+    fn list(&mut self) -> Result<SelectorList> {
+        let mut selectors = Vec::with_capacity(1);
         loop {
-            self.skip_whitespace();
-            if self.is_eof() {
-                break;
-            }
-            if matches!(self.current_kind(), TokenKind::Comma) {
-                self.advance();
-                self.skip_whitespace();
-                selectors.push(self.parse_complex_selector()?);
-            } else {
+            self.skip_space();
+            selectors.push(self.complex()?);
+            if !self.take(&TokenKind::Comma) {
                 break;
             }
         }
-
+        self.expect_end()?;
+        selectors.shrink_to_fit();
         Ok(selectors)
     }
 
-    fn parse_selector_list_forgiving(&mut self) -> SelectorList {
+    /// The same, but without those that are wrong or unknown.
+    fn forgiving_list(&mut self) -> Result<SelectorList> {
+        if self.surroundings.is_strict {
+            return self.list();
+        }
         let mut selectors = Vec::new();
-        self.skip_whitespace();
-
-        if self.is_eof() {
-            return selectors;
-        }
-
-        if let Ok(sel) = self.try_parse_complex_selector() {
-            selectors.push(sel);
-        }
-
-        loop {
-            self.skip_whitespace();
-            if self.is_eof() {
-                break;
+        let begun = self.components.len();
+        while !self.tokens.is_empty() {
+            let (selector, rest) = split_at(self.tokens, &TokenKind::Comma);
+            self.tokens = selector;
+            match self.only() {
+                Ok(selector) => selectors.push(selector),
+                Err(_) => self.components.truncate(begun),
             }
-            if matches!(self.current_kind(), TokenKind::Comma) {
-                self.advance();
-                self.skip_whitespace();
-                if let Ok(sel) = self.try_parse_complex_selector() {
-                    selectors.push(sel);
-                } else {
-                    // Skip tokens until next comma or end
-                    while !self.is_eof() && !matches!(self.current_kind(), TokenKind::Comma) {
-                        self.advance();
-                    }
-                }
-            } else {
-                break;
-            }
+            self.tokens = rest;
         }
-
-        selectors
+        selectors.shrink_to_fit();
+        Ok(selectors)
     }
 
-    fn try_parse_complex_selector(&mut self) -> Result<Selector, SelectorParseError> {
-        let saved = self.pos;
-        match self.parse_complex_selector() {
-            Ok(s) => Ok(s),
-            Err(e) => {
-                self.pos = saved;
-                Err(e)
-            }
-        }
-    }
-
-    fn parse_complex_selector(&mut self) -> Result<Selector, SelectorParseError> {
-        // Parse left-to-right, then reverse for right-to-left storage
-        let mut components = Vec::new();
-
-        // First compound selector
-        let compound = self.parse_compound_selector()?;
-        components.extend(compound);
-
-        // Followed by combinator + compound pairs
+    /// The selectors in `:has()`, which may begin with a combinator.
+    fn relative_list(&mut self) -> Result<Vec<RelativeSelector>> {
+        let mut relatives = Vec::with_capacity(1);
         loop {
-            let had_whitespace = matches!(self.current_kind(), TokenKind::Whitespace);
-            self.skip_whitespace();
-
-            if self.is_eof()
-                || matches!(
-                    self.current_kind(),
-                    TokenKind::Comma | TokenKind::CloseParen | TokenKind::CloseCurly
-                )
-            {
+            self.skip_space();
+            relatives.push(RelativeSelector {
+                combinator: self.take_combinator(),
+                selector: self.complex()?,
+            });
+            if !self.take(&TokenKind::Comma) {
                 break;
             }
-
-            // Determine combinator
-            let combinator = match self.current_kind() {
-                TokenKind::Delim('>') => {
-                    self.advance();
-                    self.skip_whitespace();
-                    Combinator::Child
-                }
-                TokenKind::Delim('+') => {
-                    self.advance();
-                    self.skip_whitespace();
-                    Combinator::NextSibling
-                }
-                TokenKind::Delim('~') => {
-                    self.advance();
-                    self.skip_whitespace();
-                    Combinator::SubsequentSibling
-                }
-                _ if had_whitespace => Combinator::Descendant,
-                _ => break,
-            };
-
-            let compound = self.parse_compound_selector()?;
-            components.push(Component::Combinator(combinator));
-            components.extend(compound);
         }
+        self.expect_end()?;
+        relatives.shrink_to_fit();
+        Ok(relatives)
+    }
 
-        // Reverse for right-to-left matching
-        components.reverse();
+    /// Everything up to the end as one selector.
+    fn only(&mut self) -> Result<Selector> {
+        self.skip_space();
+        let selector = self.complex()?;
+        self.expect_end()?;
+        Ok(selector)
+    }
 
-        let specificity = compute_specificity_from_components(&components);
+    /// One such as `ul > li.a`, with the space behind it.
+    fn complex(&mut self) -> Result<Selector> {
+        let begun = self.components.len();
+        let mut must_end = self.compound()?;
+        while let Some(combinator) = self.take_combinator() {
+            if must_end || self.surroundings.no_combinators {
+                return Err(self.unexpected("no combinator can be here"));
+            }
+            self.components.push(Component::Combinator(combinator));
+            must_end = self.compound()?;
+        }
+        // Matching goes from right to left.
+        let components: Arc<[Component]> = self.components.drain(begun..).rev().collect();
+        let specificity = specificity::of(&components);
         Ok(Selector::new(components, specificity))
     }
 
-    fn parse_compound_selector(&mut self) -> Result<Vec<Component>, SelectorParseError> {
-        let mut components = Vec::new();
+    /// What connects a compound selector with the one that follows. `None` if
+    /// none follows.
+    fn take_combinator(&mut self) -> Option<Combinator> {
+        let has_space = self.peek().is_whitespace();
+        self.skip_space();
+        let combinator = match self.peek() {
+            TokenKind::Delim('>') => Combinator::Child,
+            TokenKind::Delim('+') => Combinator::NextSibling,
+            TokenKind::Delim('~') => Combinator::SubsequentSibling,
+            TokenKind::Comma | TokenKind::Eof => return None,
+            _ => return has_space.then_some(Combinator::Descendant),
+        };
+        self.advance();
+        self.skip_space();
+        Some(combinator)
+    }
 
+    /// One such as `li.a:hover`. Says whether it ends with a pseudo-element,
+    /// behind which nothing more can come.
+    fn compound(&mut self) -> Result<bool> {
+        let begun = self.components.len();
+        let mut behind = self.surroundings.behind;
+        if let Some((namespace, name)) = self.take_name()? {
+            if behind.is_some() {
+                return Err(self.unexpected("no name can be behind a pseudo-element"));
+            }
+            if namespace == Namespace::None {
+                self.push(SimpleSelector::NoNamespace);
+            }
+            self.push(name.map_or(SimpleSelector::Universal, SimpleSelector::Type));
+        }
         loop {
-            match self.current_kind() {
-                TokenKind::Ident(name) => {
-                    let name = resolve_escapes(name).to_string();
-                    components.push(Component::Simple(SimpleSelector::Type(name)));
+            let next = self.peek();
+            if matches!(next, TokenKind::Colon) {
+                self.advance();
+                let simple = self.pseudo(&mut behind)?;
+                self.push(simple);
+                continue;
+            }
+            let simple = match next {
+                TokenKind::Hash { value, is_id: true } => {
                     self.advance();
-                }
-                TokenKind::Delim('*') => {
-                    components.push(Component::Simple(SimpleSelector::Universal));
-                    self.advance();
+                    SimpleSelector::Id(resolve_escapes(value).into_owned())
                 }
                 TokenKind::Delim('.') => {
                     self.advance();
-                    match self.current_kind() {
-                        TokenKind::Ident(name) => {
-                            let name = resolve_escapes(name).to_string();
-                            components.push(Component::Simple(SimpleSelector::Class(name)));
-                            self.advance();
-                        }
-                        _ => {
-                            return Err(SelectorParseError::UnexpectedToken {
-                                loc: self.current_token().map(|t| t.loc).unwrap_or_default(),
-                                message: "expected class name after '.'".into(),
-                            });
-                        }
-                    }
-                }
-                TokenKind::Hash { value, is_id: true } => {
-                    let value = resolve_escapes(value).to_string();
-                    components.push(Component::Simple(SimpleSelector::Id(value)));
-                    self.advance();
-                }
-                TokenKind::Hash { value, .. } => {
-                    let value = resolve_escapes(value).to_string();
-                    components.push(Component::Simple(SimpleSelector::Id(value)));
-                    self.advance();
+                    let name = self.take_ident();
+                    let name = name.ok_or_else(|| self.unexpected("expected a class"))?;
+                    SimpleSelector::Class(name.into_owned())
                 }
                 TokenKind::OpenSquare => {
-                    components.push(Component::Simple(self.parse_attribute_selector()?));
-                    // ] already consumed by parse_attribute_selector
-                }
-                TokenKind::Colon => {
                     self.advance();
-                    if matches!(self.current_kind(), TokenKind::Colon) {
-                        // Pseudo-element (::)
-                        self.advance();
-                        components.push(Component::Simple(self.parse_pseudo_element()?));
-                    } else {
-                        // Pseudo-class
-                        components.push(Component::Simple(self.parse_pseudo_class()?));
-                    }
+                    let block = self.take_block(TokenKind::CloseSquare);
+                    SimpleSelector::Attribute(Box::new(self.within(block).attribute()?))
                 }
                 TokenKind::Delim('&') => {
-                    components.push(Component::Simple(SimpleSelector::Nesting));
                     self.advance();
+                    SimpleSelector::Nesting
                 }
                 _ => break,
+            };
+            if behind.is_some() {
+                return Err(self.unexpected("this cannot be behind a pseudo-element"));
             }
+            self.push(simple);
         }
-
-        if components.is_empty() {
+        if self.components.len() == begun {
             return Err(SelectorParseError::EmptySelector);
         }
-
-        Ok(components)
+        Ok(behind != self.surroundings.behind)
     }
 
-    fn parse_attribute_selector(&mut self) -> Result<SimpleSelector, SelectorParseError> {
-        self.advance(); // [
-        self.skip_whitespace();
+    fn push(&mut self, simple: SimpleSelector) {
+        self.components.push(Component::Simple(simple));
+    }
 
-        let name = match self.current_kind() {
-            TokenKind::Ident(n) => {
-                let n = resolve_escapes(n).to_string();
-                self.advance();
-                n
-            }
-            _ => {
-                return Err(SelectorParseError::UnexpectedToken {
-                    loc: self.current_token().map(|t| t.loc).unwrap_or_default(),
-                    message: "expected attribute name".into(),
-                });
-            }
-        };
-
-        self.skip_whitespace();
-
-        // Check for ] (presence selector)
-        if matches!(self.current_kind(), TokenKind::CloseSquare) {
-            self.advance();
-            return Ok(SimpleSelector::Attribute {
-                name,
-                operator: None,
-                value: None,
-                case_sensitivity: CaseSensitivity::Default,
-            });
+    /// A parser for `tokens`, which lie in a bracket here.
+    fn within(&mut self, tokens: &'t [Token<'a>]) -> Parser<'_, 't, 'a> {
+        Parser {
+            tokens,
+            surroundings: self.surroundings,
+            components: self.components,
         }
+    }
 
-        // Parse operator
-        let operator = self.parse_attribute_operator()?;
-        self.skip_whitespace();
-
-        // Parse value
-        let value = match self.current_kind() {
-            TokenKind::String(s) => {
-                let s = resolve_escapes(s).to_string();
-                self.advance();
-                s
-            }
-            TokenKind::Ident(s) => {
-                let s = resolve_escapes(s).to_string();
-                self.advance();
-                s
-            }
-            _ => {
-                return Err(SelectorParseError::UnexpectedToken {
-                    loc: self.current_token().map(|t| t.loc).unwrap_or_default(),
-                    message: "expected attribute value".into(),
-                });
-            }
-        };
-
-        self.skip_whitespace();
-
-        // Check for case sensitivity flag (i or s)
-        let case_sensitivity = match self.current_kind() {
-            TokenKind::Ident(flag) if flag.eq_ignore_ascii_case("i") => {
-                self.advance();
-                self.skip_whitespace();
-                CaseSensitivity::CaseInsensitive
-            }
-            TokenKind::Ident(flag) if flag.eq_ignore_ascii_case("s") => {
-                self.advance();
-                self.skip_whitespace();
-                CaseSensitivity::CaseSensitive
-            }
-            _ => CaseSensitivity::Default,
-        };
-
-        // Consume ]
-        if matches!(self.current_kind(), TokenKind::CloseSquare) {
-            self.advance();
+    /// A name like `p`, `*`, `*|p` or `|p`, which is `None` for `*`.
+    fn take_name(&mut self) -> Result<Option<(Namespace, Option<String>)>> {
+        let first = self.take_local_name();
+        let has_bar = matches!(self.peek(), TokenKind::Delim('|'));
+        // `|=` is an operator of attributes.
+        let is_operator = matches!(
+            self.tokens.get(1).map(|token| &token.kind),
+            Some(TokenKind::Delim('='))
+        );
+        if !has_bar || is_operator {
+            return Ok(first.map(|name| (Namespace::Unsaid, name)));
         }
+        let namespace = match first {
+            None => Namespace::None,
+            Some(None) => Namespace::Any,
+            Some(Some(_)) => return Err(self.unexpected("unknown namespace")),
+        };
+        self.advance();
+        match self.take_local_name() {
+            Some(name) => Ok(Some((namespace, name))),
+            None => Err(self.unexpected("expected a name")),
+        }
+    }
 
-        Ok(SimpleSelector::Attribute {
+    fn take_local_name(&mut self) -> Option<Option<String>> {
+        if self.take(&TokenKind::Delim('*')) {
+            return Some(None);
+        }
+        self.take_ident().map(|name| Some(name.into_owned()))
+    }
+
+    /// What lies in the brackets of `[name]` or `[name="value" i]`.
+    fn attribute(&mut self) -> Result<AttributeSelector> {
+        self.skip_space();
+        let Some((namespace, Some(name))) = self.take_name()? else {
+            return Err(self.unexpected("expected the name of an attribute"));
+        };
+        self.skip_space();
+        let value = match self.tokens {
+            [] => None,
+            _ => Some(self.attribute_value(&name)?),
+        };
+        Ok(AttributeSelector {
             name,
-            operator: Some(operator),
-            value: Some(value),
+            any_namespace: namespace == Namespace::Any,
+            value,
+        })
+    }
+
+    fn attribute_value(&mut self, name: &str) -> Result<AttributeValue> {
+        let operator = match self.peek() {
+            TokenKind::Delim('=') => AttributeOperator::Exact,
+            TokenKind::Delim('~') => AttributeOperator::Includes,
+            TokenKind::Delim('|') => AttributeOperator::DashMatch,
+            TokenKind::Delim('^') => AttributeOperator::Prefix,
+            TokenKind::Delim('$') => AttributeOperator::Suffix,
+            TokenKind::Delim('*') => AttributeOperator::Substring,
+            _ => return Err(self.unexpected("expected an operator")),
+        };
+        self.advance();
+        if operator != AttributeOperator::Exact && !self.take(&TokenKind::Delim('=')) {
+            return Err(self.unexpected("expected `=`"));
+        }
+        self.skip_space();
+        let (TokenKind::Ident(text) | TokenKind::String(text)) = self.peek() else {
+            return Err(self.unexpected("expected the value of an attribute"));
+        };
+        self.advance();
+        self.skip_space();
+        let case_sensitivity = match self.take_ident() {
+            Some(flag) if flag.eq_ignore_ascii_case("i") => CaseSensitivity::CaseInsensitive,
+            Some(_) => return Err(self.unexpected("unknown flag")),
+            None if attribute::has_no_case(name) => CaseSensitivity::CaseInsensitiveInHtml,
+            None => CaseSensitivity::CaseSensitive,
+        };
+        self.skip_space();
+        self.expect_end()?;
+        Ok(AttributeValue {
+            operator,
+            text: resolve_escapes(text).into_owned(),
             case_sensitivity,
         })
     }
 
-    fn parse_attribute_operator(&mut self) -> Result<AttributeOperator, SelectorParseError> {
-        match self.current_kind() {
-            TokenKind::Delim('=') => {
-                self.advance();
-                Ok(AttributeOperator::Exact)
-            }
-            TokenKind::Delim('~') => {
-                self.advance();
-                if matches!(self.current_kind(), TokenKind::Delim('=')) {
-                    self.advance();
-                }
-                Ok(AttributeOperator::Includes)
-            }
-            TokenKind::Delim('|') => {
-                self.advance();
-                if matches!(self.current_kind(), TokenKind::Delim('=')) {
-                    self.advance();
-                }
-                Ok(AttributeOperator::DashMatch)
-            }
-            TokenKind::Delim('^') => {
-                self.advance();
-                if matches!(self.current_kind(), TokenKind::Delim('=')) {
-                    self.advance();
-                }
-                Ok(AttributeOperator::Prefix)
-            }
-            TokenKind::Delim('$') => {
-                self.advance();
-                if matches!(self.current_kind(), TokenKind::Delim('=')) {
-                    self.advance();
-                }
-                Ok(AttributeOperator::Suffix)
-            }
-            TokenKind::Delim('*') => {
-                self.advance();
-                if matches!(self.current_kind(), TokenKind::Delim('=')) {
-                    self.advance();
-                }
-                Ok(AttributeOperator::Substring)
-            }
-            _ => Err(SelectorParseError::UnexpectedToken {
-                loc: self.current_token().map(|t| t.loc).unwrap_or_default(),
-                message: "expected attribute operator".into(),
-            }),
+    /// What stands behind a colon, as in `:hover`, `:not(p)` or `::before`.
+    /// `behind` is the pseudo-element before it in the same compound selector.
+    fn pseudo(&mut self, behind: &mut Option<&'static str>) -> Result<SimpleSelector> {
+        let has_two_colons = self.take(&TokenKind::Colon);
+        let (name, is_function) = match self.peek() {
+            TokenKind::Ident(name) => (name, false),
+            TokenKind::Function(name) => (name, true),
+            _ => return Err(self.unexpected("expected a pseudo-class or a pseudo-element")),
+        };
+        self.advance();
+        let arguments = is_function.then(|| self.take_block(TokenKind::CloseParen));
+        let name = resolve_escapes(name).to_ascii_lowercase();
+        if has_two_colons || !is_function && pseudo::needs_one_colon(&name) {
+            return self
+                .pseudo_element(name, arguments, behind)
+                .map(SimpleSelector::PseudoElement);
         }
+        if behind.is_some_and(|element| !pseudo::class_may_follow(element, &name)) {
+            return Err(SelectorParseError::UnsupportedPseudoClass(name));
+        }
+        let class = match arguments {
+            Some(arguments) => self.class_function(name, arguments, *behind)?,
+            None => pseudo::class(&name).ok_or(SelectorParseError::UnsupportedPseudoClass(name))?,
+        };
+        Ok(SimpleSelector::PseudoClass(class))
     }
 
-    fn parse_pseudo_class(&mut self) -> Result<SimpleSelector, SelectorParseError> {
-        match self.current_kind() {
-            TokenKind::Ident(name) => {
-                let name_lower = name.to_ascii_lowercase();
-                self.advance();
-                let Some(pc) = PseudoClass::from_ident(&name_lower) else {
-                    return Err(SelectorParseError::UnsupportedPseudoClass(name_lower));
-                };
-                Ok(SimpleSelector::PseudoClass(pc))
-            }
-            TokenKind::Function(name) => {
-                let name_lower = name.to_ascii_lowercase();
-                self.advance(); // past function token (includes `(`)
-
-                let result = match name_lower.as_str() {
-                    "nth-child" => self.parse_nth_function(false, false),
-                    "nth-last-child" => self.parse_nth_function(true, false),
-                    "nth-of-type" => self.parse_nth_function(false, true),
-                    "nth-last-of-type" => self.parse_nth_function(true, true),
-                    "not" => self.parse_functional_pseudo(PseudoClass::Not),
-                    "is" => self.parse_functional_pseudo_forgiving(PseudoClass::Is),
-                    "where" => self.parse_functional_pseudo_forgiving(PseudoClass::Where),
-                    "has" => self.parse_has_pseudo(),
-                    "lang" => self.parse_lang_pseudo(),
-                    _ => Err(SelectorParseError::UnsupportedPseudoClass(name_lower)),
-                };
-
-                // Consume closing )
-                if matches!(self.current_kind(), TokenKind::CloseParen) {
-                    self.advance();
-                }
-
-                Ok(SimpleSelector::PseudoClass(result?))
-            }
-            _ => Err(SelectorParseError::UnexpectedToken {
-                loc: self.current_token().map(|t| t.loc).unwrap_or_default(),
-                message: "expected pseudo-class name".into(),
-            }),
-        }
-    }
-
-    fn parse_nth_function(
+    /// A parser for the arguments of a function.
+    fn for_arguments(
         &mut self,
-        from_end: bool,
-        of_type: bool,
-    ) -> Result<PseudoClass, SelectorParseError> {
-        // Collect tokens until ) or "of"
-        let mut nth_tokens = Vec::new();
-        loop {
-            match self.current_kind() {
-                TokenKind::CloseParen | TokenKind::Eof => break,
-                TokenKind::Ident(name) if name.eq_ignore_ascii_case("of") && !of_type => {
-                    self.advance();
-                    break;
-                }
-                _ => {
-                    if let Some(t) = self.current_token() {
-                        nth_tokens.push(t.clone());
-                    }
-                    self.advance();
-                }
-            }
+        arguments: &'t [Token<'a>],
+        behind: Option<&'static str>,
+    ) -> Result<Parser<'_, 't, 'a>> {
+        let mut inner = self.within(arguments);
+        inner.surroundings.depth += 1;
+        inner.surroundings.behind = behind;
+        if inner.surroundings.depth > MAX_NESTING {
+            return Err(SelectorParseError::NestedTooDeep);
         }
-
-        let nth = parse_nth(&nth_tokens)?;
-
-        if of_type {
-            if from_end {
-                Ok(PseudoClass::NthLastOfType(nth))
-            } else {
-                Ok(PseudoClass::NthOfType(nth))
-            }
-        } else {
-            // Check for "of <selector-list>" (already consumed "of")
-            self.skip_whitespace();
-            let selector_list =
-                if !matches!(self.current_kind(), TokenKind::CloseParen | TokenKind::Eof) {
-                    // Parse remaining as selector list
-                    let mut inner_tokens = Vec::new();
-                    let mut depth = 0;
-                    loop {
-                        match self.current_kind() {
-                            TokenKind::CloseParen if depth == 0 => break,
-                            TokenKind::Eof => break,
-                            TokenKind::OpenParen => {
-                                depth += 1;
-                                if let Some(t) = self.current_token() {
-                                    inner_tokens.push(t.clone());
-                                }
-                                self.advance();
-                            }
-                            TokenKind::CloseParen => {
-                                depth -= 1;
-                                if let Some(t) = self.current_token() {
-                                    inner_tokens.push(t.clone());
-                                }
-                                self.advance();
-                            }
-                            _ => {
-                                if let Some(t) = self.current_token() {
-                                    inner_tokens.push(t.clone());
-                                }
-                                self.advance();
-                            }
-                        }
-                    }
-                    let mut inner_parser = SelectorParser::from_tokens(inner_tokens);
-                    Some(inner_parser.parse_selector_list().unwrap_or_default())
-                } else {
-                    None
-                };
-
-            if from_end {
-                Ok(PseudoClass::NthLastChild(nth, selector_list))
-            } else {
-                Ok(PseudoClass::NthChild(nth, selector_list))
-            }
-        }
+        inner.skip_space();
+        Ok(inner)
     }
 
-    fn parse_functional_pseudo(
+    fn class_function(
         &mut self,
-        constructor: impl FnOnce(SelectorList) -> PseudoClass,
-    ) -> Result<PseudoClass, SelectorParseError> {
-        let inner_tokens = self.collect_until_close_paren();
-        let mut inner_parser = SelectorParser::from_tokens(inner_tokens);
-        let list = inner_parser.parse_selector_list()?;
-        Ok(constructor(list))
+        name: String,
+        arguments: &'t [Token<'a>],
+        behind: Option<&'static str>,
+    ) -> Result<PseudoClass> {
+        let mut inner = self.for_arguments(arguments, behind)?;
+        if matches!(
+            &name[..],
+            "-webkit-any" | "has" | "host" | "host-context" | "is" | "not" | "where"
+        ) {
+            inner.surroundings.no_pseudo_elements = true;
+        }
+        if matches!(&name[..], "-webkit-any" | "host" | "host-context") {
+            inner.surroundings.no_combinators = true;
+        }
+        Ok(match &name[..] {
+            "is" => PseudoClass::Is(inner.forgiving_list()?),
+            "where" => PseudoClass::Where(inner.forgiving_list()?),
+            "-webkit-any" => PseudoClass::Is(inner.list()?),
+            "not" => PseudoClass::Not(inner.list()?),
+            "has" if !inner.surroundings.no_has => {
+                inner.surroundings.no_has = true;
+                PseudoClass::Has(inner.relative_list()?)
+            }
+            "nth-child" => {
+                let (nth, of) = inner.nth_child()?;
+                PseudoClass::NthChild(nth, of)
+            }
+            "nth-last-child" => {
+                let (nth, of) = inner.nth_child()?;
+                PseudoClass::NthLastChild(nth, of)
+            }
+            "nth-of-type" => PseudoClass::NthOfType(inner.only_nth()?),
+            "nth-last-of-type" => PseudoClass::NthLastOfType(inner.only_nth()?),
+            "lang" => PseudoClass::Lang(inner.only_ident()?.into_owned()),
+            "dir" => match inner.only_ident()? {
+                direction if direction.eq_ignore_ascii_case("ltr") => {
+                    PseudoClass::Dir(Direction::Ltr)
+                }
+                direction if direction.eq_ignore_ascii_case("rtl") => {
+                    PseudoClass::Dir(Direction::Rtl)
+                }
+                _ => PseudoClass::Never,
+            },
+            "host" | "host-context" => {
+                inner.only()?;
+                PseudoClass::Never
+            }
+            "state" => {
+                inner.only_ident()?;
+                PseudoClass::Never
+            }
+            "active-view-transition-type" => {
+                inner.idents(Some(&TokenKind::Comma))?;
+                PseudoClass::Never
+            }
+            _ => return Err(SelectorParseError::UnsupportedPseudoClass(name)),
+        })
     }
 
-    fn parse_functional_pseudo_forgiving(
+    /// The one name that the arguments are.
+    fn only_ident(&mut self) -> Result<Cow<'a, str>> {
+        let name = self.take_ident();
+        let name = name.ok_or_else(|| self.unexpected("expected a name"))?;
+        self.skip_space();
+        self.expect_end()?;
+        Ok(name)
+    }
+
+    /// The names that the arguments are, with `separator` or only space between
+    /// them.
+    fn idents(&mut self, separator: Option<&TokenKind>) -> Result<Vec<String>> {
+        let mut names = Vec::with_capacity(1);
+        loop {
+            let name = self.take_ident();
+            let name = name.ok_or_else(|| self.unexpected("expected a name"))?;
+            names.push(name.into_owned());
+            self.skip_space();
+            if self.tokens.is_empty() {
+                names.shrink_to_fit();
+                return Ok(names);
+            }
+            if separator.is_some_and(|separator| !self.take(separator)) {
+                return Err(self.unexpected("expected a comma"));
+            }
+            self.skip_space();
+        }
+    }
+
+    /// The `2n + 1` of `2n + 1 of .a`.
+    fn take_nth(&mut self) -> Result<NthExpr> {
+        let mut rest = self.tokens;
+        let nth = nth::take(&mut rest).ok_or_else(|| {
+            let token = self.tokens.first().map(|token| format!("{:?}", token.kind));
+            SelectorParseError::InvalidNth(token.unwrap_or_default())
+        })?;
+        self.tokens = rest;
+        self.skip_space();
+        Ok(nth)
+    }
+
+    fn only_nth(&mut self) -> Result<NthExpr> {
+        let nth = self.take_nth()?;
+        self.expect_end()?;
+        Ok(nth)
+    }
+
+    /// The arguments of `:nth-child(2n + 1 of .a)`.
+    fn nth_child(&mut self) -> Result<(NthExpr, Option<SelectorList>)> {
+        let nth = self.take_nth()?;
+        if self.tokens.is_empty() {
+            return Ok((nth, None));
+        }
+        if !self.take(&TokenKind::Ident("of")) {
+            return Err(self.unexpected("expected `of`"));
+        }
+        Ok((nth, Some(self.list()?)))
+    }
+
+    fn pseudo_element(
         &mut self,
-        constructor: impl FnOnce(SelectorList) -> PseudoClass,
-    ) -> Result<PseudoClass, SelectorParseError> {
-        let inner_tokens = self.collect_until_close_paren();
-        let mut inner_parser = SelectorParser::from_tokens(inner_tokens);
-        let list = inner_parser.parse_selector_list_forgiving();
-        Ok(constructor(list))
-    }
-
-    fn parse_has_pseudo(&mut self) -> Result<PseudoClass, SelectorParseError> {
-        let inner_tokens = self.collect_until_close_paren();
-        let mut inner_parser = SelectorParser::from_tokens(inner_tokens);
-        let list = inner_parser.parse_selector_list()?;
-        let relatives = list
-            .into_iter()
-            .map(|s| RelativeSelector {
-                combinator: None,
-                selector: s,
-            })
-            .collect();
-        Ok(PseudoClass::Has(relatives))
-    }
-
-    fn parse_lang_pseudo(&mut self) -> Result<PseudoClass, SelectorParseError> {
-        let mut langs = Vec::new();
-        loop {
-            self.skip_whitespace();
-            match self.current_kind() {
-                TokenKind::Ident(name) => {
-                    langs.push(name.to_string());
-                    self.advance();
-                }
-                TokenKind::String(s) => {
-                    langs.push(s.to_string());
-                    self.advance();
-                }
-                TokenKind::Comma => {
-                    self.advance();
-                }
-                _ => break,
-            }
+        name: String,
+        arguments: Option<&'t [Token<'a>]>,
+        behind: &mut Option<&'static str>,
+    ) -> Result<PseudoElement> {
+        let Some(known) = pseudo::element_name(&name, arguments.is_some()) else {
+            return Err(SelectorParseError::UnsupportedPseudoElement(name));
+        };
+        if self.surroundings.no_pseudo_elements
+            || behind.is_some_and(|element| !pseudo::element_may_follow(element, known))
+        {
+            return Err(self.unexpected("no pseudo-element can be here"));
         }
-        Ok(PseudoClass::Lang(langs))
+        *behind = Some(known);
+        let Some(arguments) = arguments else {
+            return Ok(pseudo::element(name));
+        };
+        let mut inner = self.for_arguments(arguments, None)?;
+        inner.surroundings.no_pseudo_elements = true;
+        inner.surroundings.no_combinators = true;
+        match known {
+            "part()" => return Ok(PseudoElement::Part(inner.idents(None)?)),
+            "slotted()" => return Ok(PseudoElement::Slotted(Box::new(inner.only()?))),
+            "cue()" => {
+                inner.list()?;
+            }
+            _ => inner.name_and_classes(known)?,
+        }
+        Ok(PseudoElement::Function(name))
     }
 
-    fn parse_pseudo_element(&mut self) -> Result<SimpleSelector, SelectorParseError> {
-        match self.current_kind() {
-            TokenKind::Ident(name) => {
-                let name_lower = name.to_ascii_lowercase();
-                self.advance();
-                let pe = match name_lower.as_str() {
-                    "before" => PseudoElement::Before,
-                    "after" => PseudoElement::After,
-                    "first-line" => PseudoElement::FirstLine,
-                    "first-letter" => PseudoElement::FirstLetter,
-                    "placeholder" => PseudoElement::Placeholder,
-                    "selection" => PseudoElement::Selection,
-                    _ => PseudoElement::Custom(name_lower),
-                };
-                Ok(SimpleSelector::PseudoElement(pe))
-            }
-            _ => Err(SelectorParseError::UnexpectedToken {
-                loc: self.current_token().map(|t| t.loc).unwrap_or_default(),
-                message: "expected pseudo-element name".into(),
-            }),
+    /// The arguments of `::highlight(x)` or `::view-transition-group(x.a.b)`.
+    fn name_and_classes(&mut self, element: &str) -> Result<()> {
+        let has_classes = element.starts_with("view-transition-");
+        let begins_with_class = has_classes && matches!(self.peek(), TokenKind::Delim('.'));
+        let name = self.take_local_name();
+        let is_known = name.is_some_and(|name| pseudo::takes_argument(element, name.as_deref()));
+        if !is_known && !begins_with_class {
+            return Err(self.unexpected("unknown argument of a pseudo-element"));
         }
-    }
-
-    fn collect_until_close_paren(&mut self) -> Vec<Token<'a>> {
-        let mut tokens = Vec::new();
-        let mut depth = 0;
-        loop {
-            match self.current_kind() {
-                TokenKind::CloseParen if depth == 0 => break,
-                TokenKind::Eof => break,
-                TokenKind::OpenParen => {
-                    depth += 1;
-                    if let Some(t) = self.current_token() {
-                        tokens.push(t.clone());
-                    }
-                    self.advance();
-                }
-                TokenKind::CloseParen => {
-                    depth -= 1;
-                    if let Some(t) = self.current_token() {
-                        tokens.push(t.clone());
-                    }
-                    self.advance();
-                }
-                _ => {
-                    if let Some(t) = self.current_token() {
-                        tokens.push(t.clone());
-                    }
-                    self.advance();
-                }
-            }
+        self.skip_space();
+        while has_classes && self.take(&TokenKind::Delim('.')) {
+            let class = self.take_ident();
+            class.ok_or_else(|| self.unexpected("expected a class"))?;
+            self.skip_space();
         }
-        tokens
+        self.expect_end()
     }
 }
 
-fn compute_specificity_from_components(components: &[Component]) -> Specificity {
-    let mut spec = Specificity::default();
-    for c in components {
-        if let Component::Simple(s) = c {
-            spec += crate::css_selectors::specificity::simple_specificity_pub(s);
+/// What lies before and behind the first `end` in `tokens` that no bracket holds.
+fn split_at<'t, 'a>(
+    tokens: &'t [Token<'a>],
+    end: &TokenKind,
+) -> (&'t [Token<'a>], &'t [Token<'a>]) {
+    // The brackets that the ones opened so far are waiting for.
+    let mut open: Vec<TokenKind> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if open.is_empty() && token.kind == *end {
+            return (&tokens[..index], &tokens[index + 1..]);
+        }
+        match &token.kind {
+            TokenKind::Function(_) | TokenKind::OpenParen => open.push(TokenKind::CloseParen),
+            TokenKind::OpenSquare => open.push(TokenKind::CloseSquare),
+            TokenKind::OpenCurly => open.push(TokenKind::CloseCurly),
+            kind if open.last() == Some(kind) => {
+                open.pop();
+            }
+            _ => {}
         }
     }
-    spec
+    (tokens, &[])
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_type_selector() {
-        let list = parse_selector_list("div").unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(
-            list[0].components(),
-            &[Component::Simple(SimpleSelector::Type("div".into()))]
-        );
-    }
-
-    #[test]
-    fn parse_class_selector() {
-        let list = parse_selector_list(".foo").unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(
-            list[0].components(),
-            &[Component::Simple(SimpleSelector::Class("foo".into()))]
-        );
-    }
-
-    #[test]
-    fn parse_id_selector() {
-        let list = parse_selector_list("#bar").unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(
-            list[0].components(),
-            &[Component::Simple(SimpleSelector::Id("bar".into()))]
-        );
-    }
-
-    #[test]
-    fn parse_universal() {
-        let list = parse_selector_list("*").unwrap();
-        assert_eq!(
-            list[0].components(),
-            &[Component::Simple(SimpleSelector::Universal)]
-        );
-    }
-
-    #[test]
-    fn parse_compound() {
-        let list = parse_selector_list("div.foo#bar").unwrap();
-        // Stored right-to-left, so reversed from parse order
-        let comps = list[0].components();
-        assert_eq!(comps.len(), 3);
-        // Right-to-left: #bar, .foo, div
-        assert!(matches!(&comps[0], Component::Simple(SimpleSelector::Id(s)) if s == "bar"));
-        assert!(matches!(&comps[1], Component::Simple(SimpleSelector::Class(s)) if s == "foo"));
-        assert!(matches!(&comps[2], Component::Simple(SimpleSelector::Type(s)) if s == "div"));
-    }
-
-    #[test]
-    fn parse_descendant() {
-        let list = parse_selector_list("div span").unwrap();
-        let comps = list[0].components();
-        // RTL: span, Descendant, div
-        assert_eq!(comps.len(), 3);
-        assert!(matches!(&comps[0], Component::Simple(SimpleSelector::Type(s)) if s == "span"));
-        assert_eq!(comps[1], Component::Combinator(Combinator::Descendant));
-        assert!(matches!(&comps[2], Component::Simple(SimpleSelector::Type(s)) if s == "div"));
-    }
-
-    #[test]
-    fn parse_child_combinator() {
-        let list = parse_selector_list("div > span").unwrap();
-        let comps = list[0].components();
-        assert_eq!(comps.len(), 3);
-        assert!(matches!(&comps[0], Component::Simple(SimpleSelector::Type(s)) if s == "span"));
-        assert_eq!(comps[1], Component::Combinator(Combinator::Child));
-    }
-
-    #[test]
-    fn parse_next_sibling() {
-        let list = parse_selector_list("h1 + p").unwrap();
-        let comps = list[0].components();
-        assert_eq!(comps[1], Component::Combinator(Combinator::NextSibling));
-    }
-
-    #[test]
-    fn parse_subsequent_sibling() {
-        let list = parse_selector_list("h1 ~ p").unwrap();
-        let comps = list[0].components();
-        assert_eq!(
-            comps[1],
-            Component::Combinator(Combinator::SubsequentSibling)
-        );
-    }
-
-    #[test]
-    fn parse_selector_list_comma() {
-        let list = parse_selector_list("h1, h2, h3").unwrap();
-        assert_eq!(list.len(), 3);
-    }
-
-    #[test]
-    fn parse_attribute_presence() {
-        let list = parse_selector_list("[href]").unwrap();
-        assert!(matches!(
-            &list[0].components()[0],
-            Component::Simple(SimpleSelector::Attribute { name, operator: None, .. }) if name == "href"
-        ));
-    }
-
-    #[test]
-    fn parse_attribute_exact() {
-        let list = parse_selector_list("[type=\"text\"]").unwrap();
-        assert!(matches!(
-            &list[0].components()[0],
-            Component::Simple(SimpleSelector::Attribute {
-                name,
-                operator: Some(AttributeOperator::Exact),
-                value: Some(v),
-                ..
-            }) if name == "type" && v == "text"
-        ));
-    }
-
-    #[test]
-    fn parse_attribute_case_insensitive() {
-        let list = parse_selector_list("[type=\"text\" i]").unwrap();
-        assert!(matches!(
-            &list[0].components()[0],
-            Component::Simple(SimpleSelector::Attribute {
-                case_sensitivity: CaseSensitivity::CaseInsensitive,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn parse_pseudo_class_hover() {
-        let list = parse_selector_list("a:hover").unwrap();
-        let comps = list[0].components();
-        assert!(matches!(
-            &comps[0],
-            Component::Simple(SimpleSelector::PseudoClass(PseudoClass::Hover))
-        ));
-    }
-
-    #[test]
-    fn parse_pseudo_first_child() {
-        let list = parse_selector_list(":first-child").unwrap();
-        assert!(matches!(
-            &list[0].components()[0],
-            Component::Simple(SimpleSelector::PseudoClass(PseudoClass::FirstChild))
-        ));
-    }
-
-    #[test]
-    fn parse_nth_child() {
-        let list = parse_selector_list(":nth-child(2n+1)").unwrap();
-        assert!(matches!(
-            &list[0].components()[0],
-            Component::Simple(SimpleSelector::PseudoClass(PseudoClass::NthChild(
-                NthExpr { a: 2, b: 1 },
-                None
-            )))
-        ));
-    }
-
-    #[test]
-    fn parse_not() {
-        let list = parse_selector_list(":not(.hidden)").unwrap();
-        assert!(matches!(
-            &list[0].components()[0],
-            Component::Simple(SimpleSelector::PseudoClass(PseudoClass::Not(_)))
-        ));
-    }
-
-    #[test]
-    fn parse_is() {
-        let list = parse_selector_list(":is(h1, h2, h3)").unwrap();
-        if let Component::Simple(SimpleSelector::PseudoClass(PseudoClass::Is(inner))) =
-            &list[0].components()[0]
-        {
-            assert_eq!(inner.len(), 3);
-        } else {
-            panic!("Expected :is()");
-        }
-    }
-
-    #[test]
-    fn parse_pseudo_element_before() {
-        let list = parse_selector_list("p::before").unwrap();
-        let comps = list[0].components();
-        assert!(matches!(
-            &comps[0],
-            Component::Simple(SimpleSelector::PseudoElement(PseudoElement::Before))
-        ));
-    }
-
-    #[test]
-    fn parse_nesting_selector() {
-        let list = parse_selector_list("& .child").unwrap();
-        let comps = list[0].components();
-        // RTL: .child, Descendant, &
-        assert!(matches!(
-            &comps[2],
-            Component::Simple(SimpleSelector::Nesting)
-        ));
-    }
-
-    #[test]
-    fn specificity_computed() {
-        let list = parse_selector_list("#main .content > p:first-child").unwrap();
-        let spec = list[0].specificity();
-        // #main = (1,0,0), .content = (0,1,0), p = (0,0,1), :first-child = (0,1,0)
-        assert_eq!(spec, Specificity::new(1, 2, 1));
-    }
-
-    #[test]
-    fn parse_empty_selector_is_error() {
-        assert!(parse_selector_list("").is_err());
-    }
-}
+#[path = "parser_tests.rs"]
+mod tests;

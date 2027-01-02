@@ -304,11 +304,12 @@ pub(crate) fn collect_active_sources(
             }
         }
     } else {
-        for (u, sheet) in inp.stylesheets.iter().enumerate() {
-            if is_unowned(u) {
-                out.push(sheet.clone());
-            }
-        }
+        let unowned = inp.stylesheets.iter().enumerate();
+        out.extend(
+            unowned
+                .filter(|(i, _)| is_unowned(*i))
+                .map(|(_, css)| css.clone()),
+        );
         out.extend(live_resolved.into_iter().map(|(_, css)| css));
     }
     out

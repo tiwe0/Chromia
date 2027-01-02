@@ -1,99 +1,17 @@
-//! Track N1 Deep V8 Fast-Boot: profiling diagnostic, V8 lazy data property
-//! spec proof, full lazy WebIDL parity, overwrite/delete sibling isolation,
-//! internal Rust auto-materialization, child iframe realms, Worker isolation,
+//! Interfaces that are made when a page first reads them: V8's lazy data
+//! properties, parity with interfaces made at once, overwritten and deleted
+//! siblings, objects made by Rust, child iframe realms, workers,
 //! `[SecureContext]` / MobileIOS gating, `reset_for_reuse`, and multi-nav LIFO
 //! drop safety.
 
 use chromia::dom::Dom;
 use chromia::js_runtime::BrowserJsRuntime;
-use chromia::js_runtime::extensions::audio_ext::audio_extension;
-use chromia::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
-use chromia::js_runtime::extensions::console_ext::console_extension;
-use chromia::js_runtime::extensions::crypto_ext::crypto_extension;
-use chromia::js_runtime::extensions::dom_ext::dom_extension;
-use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension};
-use chromia::js_runtime::extensions::input_ext::{BehaviorRngState, input_extension};
-use chromia::js_runtime::extensions::layout_ext::layout_extension;
-use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
-use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
-use chromia::js_runtime::extensions::sse_ext::{SseState, sse_extension};
-use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
-use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
-use chromia::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
-use chromia::js_runtime::extensions::worker_ext::{WorkerOwnership, worker_extension};
-use chromia::js_runtime::internal_state::InternalPageState;
-use chromia::js_runtime::runtime::{
-    BrowserRuntimeOptions, create_worker_runtime, ensure_tokio_context,
-    resolve_heap_limits_with_lookup,
-};
-use chromia::js_runtime::snapshot;
-use chromia::js_runtime::state::DomState;
-use chromia::js_runtime::webidl;
+use chromia::js_runtime::extensions::stealth_ext::StealthState;
+use chromia::js_runtime::runtime::{BrowserRuntimeOptions, create_worker_runtime};
 use chromia::stealth::chrome_160_macos;
 use chromia::stealth::presets::iphone_15_pro_safari_18;
-use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
+use deno_core::{JsRuntime, v8};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
-
-fn make_raw_runtime() -> (JsRuntime, f64, f64) {
-    let snap = snapshot::get_snapshot();
-    let _tokio = ensure_tokio_context();
-    let (heap_initial, heap_max) = resolve_heap_limits_with_lookup(|k| std::env::var(k).ok());
-    let t0 = Instant::now();
-    let runtime = JsRuntime::new(RuntimeOptions {
-        extensions: vec![
-            console_extension::init(),
-            crypto_extension::init(),
-            dom_extension::init(),
-            timer_extension::init(),
-            stealth_extension::init(),
-            fetch_extension::init(),
-            canvas_extension::init(),
-            layout_extension::init(),
-            websocket_extension::init(),
-            webgl_extension::init(),
-            sse_extension::init(),
-            input_extension::init(),
-            worker_extension::init(),
-            audio_extension::init(),
-            perf_extension::init(),
-            nav_extension::init(),
-        ],
-        startup_snapshot: Some(snap),
-        create_params: Some(v8::CreateParams::default().heap_limits(heap_initial, heap_max)),
-        shared_array_buffer_store: Some(SharedArrayBufferStore::default()),
-        ..Default::default()
-    });
-    let ms_jsrt = t0.elapsed().as_secs_f64() * 1000.0;
-
-    let t1 = Instant::now();
-    {
-        let mut st = DomState::new(Dom::new());
-        st.update_cached_rules();
-        let op = runtime.op_state();
-        let mut op = op.borrow_mut();
-        op.put(st);
-        op.put(InternalPageState::new(None));
-        op.put(TimerState::new());
-        op.put(PerfState::new());
-        op.put(BehaviorRngState::from_env_or_random());
-        op.put(NavSignal::new());
-        op.put(StealthState::new_with_flags(
-            Some(chrome_160_macos()),
-            false,
-            true,
-        ));
-        op.put(FetchState::new(None));
-        op.put(CanvasState::new());
-        op.put(WebSocketState::new());
-        op.put(WebGLState::new());
-        op.put(SseState::new());
-        op.put(WorkerOwnership::default());
-    }
-    let ms_op = t1.elapsed().as_secs_f64() * 1000.0;
-    (runtime, ms_jsrt, ms_op)
-}
 
 fn eval_rt(rt: &mut BrowserJsRuntime, code: &str) -> String {
     rt.execute_script(code, None)
@@ -114,107 +32,6 @@ fn make_window_rt(is_secure: bool) -> BrowserJsRuntime {
             ..Default::default()
         },
     )
-}
-
-#[test]
-fn runtime_fast_boot_timing_diagnostic() {
-    let client = chromia::net::HttpClient::new(&chrome_160_macos()).unwrap();
-    // Warm process-level state (V8 platform, OnceLocks, snapshot blob).
-    drop(BrowserJsRuntime::with_options(
-        Dom::new(),
-        BrowserRuntimeOptions {
-            stealth_profile: Some(chrome_160_macos()),
-            http_client: Some(client.clone()),
-            is_secure_context: true,
-            enable_humanize: true,
-            ..Default::default()
-        },
-    ));
-
-    let mut with_client = Vec::new();
-    let mut no_client = Vec::new();
-    for _ in 0..7 {
-        let t0 = Instant::now();
-        let rt = BrowserJsRuntime::with_options(
-            Dom::new(),
-            BrowserRuntimeOptions {
-                stealth_profile: Some(chrome_160_macos()),
-                http_client: Some(client.clone()),
-                is_secure_context: true,
-                enable_humanize: true,
-                ..Default::default()
-            },
-        );
-        with_client.push(t0.elapsed().as_secs_f64() * 1000.0);
-        drop(rt);
-    }
-    for _ in 0..3 {
-        let t1 = Instant::now();
-        let rt = BrowserJsRuntime::with_options(
-            Dom::new(),
-            BrowserRuntimeOptions {
-                stealth_profile: Some(chrome_160_macos()),
-                is_secure_context: true,
-                enable_humanize: true,
-                ..Default::default()
-            },
-        );
-        no_client.push(t1.elapsed().as_secs_f64() * 1000.0);
-        drop(rt);
-    }
-
-    // Compare fast lazy `install_all_for_runtime` vs legacy eager wave1..10.
-    let (mut rt_fast, ms_jsrt_fast, _) = make_raw_runtime();
-    let ms_lazy_install = {
-        let __ctx = rt_fast.main_context();
-        v8::scope_with_context!(scope, rt_fast.v8_isolate(), __ctx);
-        let t = Instant::now();
-        webidl::install_all_for_runtime(scope, false);
-        t.elapsed().as_secs_f64() * 1000.0
-    };
-    drop(rt_fast);
-
-    let (mut rt_eager, ms_jsrt_eager, _) = make_raw_runtime();
-    let ms_eager_install = {
-        let __ctx = rt_eager.main_context();
-        v8::scope_with_context!(scope, rt_eager.v8_isolate(), __ctx);
-        let t = Instant::now();
-        webidl::install_wave1(scope);
-        webidl::install_wave2(scope, false);
-        webidl::install_wave3a(scope, false);
-        webidl::install_wave3b(scope, false);
-        webidl::install_wave4(scope, false);
-        webidl::install_wave5(scope, false);
-        webidl::install_wave6(scope, false);
-        webidl::install_wave7(scope, false);
-        webidl::install_wave8(scope, false);
-        webidl::install_wave9(scope, false);
-        webidl::install_wave10(scope, false);
-        webidl::install_post_bootstrap(scope);
-        webidl::stealth_cleanup::run_cleanup(scope, false);
-        t.elapsed().as_secs_f64() * 1000.0
-    };
-    drop(rt_eager);
-
-    let mut sorted_wc = with_client.clone();
-    sorted_wc.sort_by(f64::total_cmp);
-    let median_wc = sorted_wc[sorted_wc.len() / 2];
-
-    eprintln!("=== N1 FAST-BOOT DIAGNOSTIC ===");
-    eprintln!("  with_client (ms)    : {with_client:.2?} (median {median_wc:.2} ms)");
-    eprintln!("  no_client   (ms)    : {no_client:.2?}");
-    eprintln!(
-        "  lazy  install_all   : {ms_lazy_install:.2} ms (+ JsRuntime::new {ms_jsrt_fast:.2} ms = {:.2} ms)",
-        ms_lazy_install + ms_jsrt_fast
-    );
-    eprintln!(
-        "  eager install_w1..10: {ms_eager_install:.2} ms (+ JsRuntime::new {ms_jsrt_eager:.2} ms = {:.2} ms)",
-        ms_eager_install + ms_jsrt_eager
-    );
-    assert!(
-        ms_lazy_install < ms_eager_install,
-        "lazy install ({ms_lazy_install:.2}ms) must beat eager install ({ms_eager_install:.2}ms)"
-    );
 }
 
 static LAZY_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -244,7 +61,8 @@ fn test_lazy_getter<'s>(
 #[test]
 fn v8_lazy_data_property_spec_proof() {
     LAZY_CALLS.store(0, Ordering::SeqCst);
-    let (mut runtime, _, _) = make_raw_runtime();
+    let mut page = make_window_rt(true);
+    let runtime = page.inner();
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
@@ -290,7 +108,7 @@ fn v8_lazy_data_property_spec_proof() {
     };
 
     let meta = eval_str(
-        &mut runtime,
+        runtime,
         r#"JSON.stringify({
             inRead: 'LazyRead' in globalThis,
             hasRead: Object.prototype.hasOwnProperty.call(globalThis, 'LazyRead'),
@@ -306,7 +124,7 @@ fn v8_lazy_data_property_spec_proof() {
 
     assert_eq!(
         eval_str(
-            &mut runtime,
+            runtime,
             "typeof LazyRead + ':' + LazyRead.name + ':' + (LazyRead === globalThis.LazyRead)"
         ),
         "function:LazyFn0:true"
@@ -315,7 +133,7 @@ fn v8_lazy_data_property_spec_proof() {
 
     assert_eq!(
         eval_str(
-            &mut runtime,
+            runtime,
             r#"(() => {
                 const d = Object.getOwnPropertyDescriptor(globalThis, 'LazyDesc');
                 return JSON.stringify({
@@ -331,7 +149,7 @@ fn v8_lazy_data_property_spec_proof() {
     let before_ow = LAZY_CALLS.load(Ordering::SeqCst);
     assert_eq!(
         eval_str(
-            &mut runtime,
+            runtime,
             "globalThis.LazyOverwrite = 123; globalThis.LazyOverwrite"
         ),
         "123"
@@ -341,7 +159,7 @@ fn v8_lazy_data_property_spec_proof() {
     let before_del = LAZY_CALLS.load(Ordering::SeqCst);
     assert_eq!(
         eval_str(
-            &mut runtime,
+            runtime,
             "String(delete globalThis.LazyDelete) + ':' + ('LazyDelete' in globalThis)"
         ),
         "true:false"
@@ -350,7 +168,7 @@ fn v8_lazy_data_property_spec_proof() {
 
     assert_eq!(
         eval_str(
-            &mut runtime,
+            runtime,
             "Object.defineProperty(globalThis, 'LazyDefine', { value: 99, configurable: true }); globalThis.LazyDefine"
         ),
         "99"
@@ -361,7 +179,7 @@ fn v8_lazy_data_property_spec_proof() {
 fn lazy_webidl_descriptor_and_behavior_parity() {
     let mut rt = make_window_rt(true);
 
-    // 1. Metadata & genuine data descriptor parity across all 17 lazy groups + Wave 10 stubs.
+    // 1. Metadata & genuine data descriptor parity across many interfaces.
     let res = eval_rt(
         &mut rt,
         r#"(() => {
@@ -530,10 +348,14 @@ fn lazy_rust_entrypoint_auto_materialization() {
             const sched = window.scheduler;
             const rect = document.body.getBoundingClientRect();
 
-            // Verify EventTarget host-brand stamp on navigator.permissions still works lazily.
-            EventTarget.prototype.addEventListener.call(perms, 'change', () => {});
+            // What Rust has made is an event target exactly if its interface is one.
+            const listen = EventTarget.prototype.addEventListener;
+            listen.call(mediaDev, 'devicechange', () => {});
+            let isRefused = false;
+            try { listen.call(perms, 'change', () => {}); } catch { isRefused = true; }
 
             const checks = [
+                isRefused,
                 ctx2d instanceof CanvasRenderingContext2D,
                 gl1 instanceof WebGLRenderingContext,
                 gl2 instanceof WebGL2RenderingContext,

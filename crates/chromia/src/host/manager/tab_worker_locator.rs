@@ -154,7 +154,6 @@ async fn finish_op<T>(
             page.cancel_all_frame_terminations();
             if clear_eval_slots {
                 page.clear_pending_eval_promise();
-                page.clear_pending_frame_eval_promise();
             }
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
@@ -166,7 +165,6 @@ async fn finish_op<T>(
             page.cancel_all_frame_terminations();
             if clear_eval_slots {
                 page.clear_pending_eval_promise();
-                page.clear_pending_frame_eval_promise();
             }
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
@@ -235,11 +233,6 @@ pub(super) async fn handle_tab_eval_json(
         return finish_op(page, ctx, was_term, true, outcome, reply).await;
     }
 
-    if !await_promise && timeout.is_none() {
-        let res = page.evaluate_json(&js).map_err(HostError::Engine);
-        return finish_op(page, ctx, was_term, false, WorkerSelect::Done(res), reply).await;
-    }
-
     let outcome = {
         let fut = page.evaluate_json_with_options(&js, await_promise, timeout);
         tokio::pin!(fut);
@@ -247,13 +240,7 @@ pub(super) async fn handle_tab_eval_json(
             biased;
             _ = ctx.shutdown.wait() => WorkerSelect::Shutdown,
             _ = reply.closed() => WorkerSelect::CallerClosed,
-            res = &mut fut => WorkerSelect::Done(res.map_err(|msg| {
-                if crate::is_eval_timeout_error(&msg) {
-                    HostError::EvaluateTimeout(msg)
-                } else {
-                    HostError::Engine(msg)
-                }
-            })),
+            res = &mut fut => WorkerSelect::Done(res.map_err(HostError::of_evaluate)),
         }
     };
     finish_op(page, ctx, was_term, true, outcome, reply).await

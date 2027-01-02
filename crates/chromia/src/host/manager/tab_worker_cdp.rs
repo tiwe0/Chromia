@@ -3,22 +3,22 @@
 //! click/JS-triggered navigation follow.
 //!
 //! Keeps `tab_worker.rs` strictly below 800 lines while guaranteeing zero
-//! deadlock on re-entrant Playwright `page.exposeFunction` binding callbacks
-//! and zero idle polling when no CDP Promises are pending.
+//! deadlock on re-entrant Playwright `page.exposeFunction` binding callbacks.
+//! The page is only polled while a client waits for it, see
+//! [`CdpTabState::is_waiting`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-use deno_core::v8;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cdp::runtime::{
     PendingEvalHandle, StartEvalOutcome, add_binding, apply_user_agent_override,
-    apply_viewport_override, cancel_pending_eval, create_isolated_world, list_execution_contexts,
-    next_context_id_on_page, poll_pending_eval, remove_binding, run_script_in_isolated_world,
-    start_call_function_on, start_evaluate,
+    apply_viewport_override, cancel_pending_eval, crash_of, create_isolated_world, is_loading,
+    list_execution_contexts, next_context_id_on_page, poll_pending_eval, remove_binding,
+    run_script_in_isolated_world, start_call_function_on, start_evaluate,
 };
 use crate::cdp::{
     CdpEventOut, CdpInitScript, CdpTabCmd, CdpTabResponse, ExecutionContextDesc, ViewportOverride,
@@ -27,17 +27,13 @@ use crate::host::HostError;
 use crate::host::manager::tab_handle::{ShutdownChannel, TabMetaSnapshot};
 use crate::host::manager::tab_handle_cdp::TabCdpCmd;
 use crate::host::manager::tab_worker::{
-    flush_post_command, pump_cross_tab_events, refresh_live_meta, sync_http_cookies,
+    BLANK_PAGE, flush_post_command, pump_cross_tab_events, refresh_live_meta, sync_http_cookies,
 };
-pub(super) use crate::host::manager::tab_worker_cdp_nav::{
-    CdpNavArgs, build_html_page, navigate_with_init_scripts,
-};
-use crate::js_runtime::webidl::builder::{get_prop, to_rust_string};
 use crate::net::HttpClient;
 use crate::page::Page;
 use crate::page_persistence::BeforeCommitHook;
 use crate::stealth::StealthProfile;
-use crate::tab_context::{TabContextBinding, TabInbox};
+use crate::tab_context::{TabContextBinding, TabInbox, TabNavOptions};
 
 const MAX_INIT_SCRIPTS: usize = 256;
 const MAX_PERSISTENT_BINDINGS: usize = 256;
@@ -70,6 +66,10 @@ pub(super) struct CdpTabState {
     ua_override: Option<UaOverride>,
     next_context_id: i64,
     pending_evals: Vec<PendingTabCdpEval>,
+    /// The address of the page that the client knows.
+    known_url: String,
+    /// Whether the page has used up its memory, and there is no other one yet.
+    has_crashed: bool,
 }
 
 impl Default for CdpTabState {
@@ -83,15 +83,24 @@ impl Default for CdpTabState {
             ua_override: None,
             next_context_id: 1,
             pending_evals: Vec::new(),
+            known_url: String::new(),
+            has_crashed: false,
         }
     }
 }
 
 impl CdpTabState {
-    /// Returns `true` when at least one `awaitPromise: true` CDP evaluation is
-    /// still awaiting settlement (enables the short pump branch in `tab_worker`).
-    pub(super) fn has_pending_evals(&self) -> bool {
-        !self.pending_evals.is_empty()
+    /// Whether the client waits for the page: for a promise, or for a document
+    /// that it has written (enables the short pump branch in `tab_worker`).
+    pub(super) fn is_waiting(&self, current: Option<&mut Page>) -> bool {
+        !self.pending_evals.is_empty() || current.is_some_and(is_loading)
+    }
+
+    /// The page has used up its memory and is closed.
+    pub(super) fn on_page_crashed(&mut self) {
+        self.abort_pending_evals(None, HostError::Engine("Target crashed".into()));
+        self.has_crashed = true;
+        self.emit_event(CdpEventOut::TargetCrashed);
     }
 
     /// Clone `base` with any active CDP viewport and user-agent overrides applied.
@@ -175,6 +184,8 @@ impl CdpTabState {
             HostError::Engine("Execution context was destroyed.".into()),
         );
 
+        self.known_url = page.url();
+        self.has_crashed = false;
         let default_id = self.next_context_id;
         self.next_context_id += 1;
         page.init_cdp_default_context(default_id);
@@ -243,34 +254,25 @@ async fn ensure_page_loaded(
     if current.is_some() {
         return Ok(());
     }
+    if cdp.has_crashed {
+        return Err(HostError::Engine("Target crashed".into()));
+    }
     let profile = cdp.effective_profile(env.profile);
     let init_scripts = cdp.main_world_init_scripts();
-    let mut page = build_html_page(
-        "<!DOCTYPE html><html><head></head><body></body></html>",
+    let mut page = Page::from_html_in_tab(
+        BLANK_PAGE,
         "about:blank",
-        profile,
-        env.client.clone(),
+        Some(profile),
+        Some(env.client.clone()),
         env.binding.clone(),
         init_scripts,
     )
     .await
-    .map_err(HostError::Engine)?;
+    .map_err(|e| HostError::Engine(e.to_string()))?;
     cdp.on_page_committed(&mut page);
     refresh_live_meta(&mut page, env.meta, env.binding);
     *current = Some(page);
     Ok(())
-}
-
-fn read_live_location_href(page: &mut Page) -> String {
-    let fallback = page.url().to_string();
-    page.event_loop.runtime_mut().with_scope(|scope| {
-        let global = scope.get_current_context().global(scope);
-        get_prop(scope, global, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_prop(scope, loc, "href"))
-            .and_then(|v| to_rust_string(scope, v))
-            .unwrap_or(fallback)
-    })
 }
 
 /// Detect and execute any link-click / form-submit / JS `pending_navigation`
@@ -280,22 +282,15 @@ async fn check_and_follow_navigation(
     current: &mut Option<Page>,
     cdp: &mut CdpTabState,
     env: &CdpWorkerEnv<'_>,
-    prev_url: &str,
 ) {
     let pending_opt = current
         .as_mut()
         .and_then(|p| p.event_loop().runtime_mut().take_pending_navigation());
 
     if let Some(pending) = pending_opt {
-        let resolved = url::Url::parse(prev_url)
-            .and_then(|base| base.join(&pending.url))
-            .map(|u| u.to_string())
-            .unwrap_or_else(|_| pending.url.clone());
-
-        if resolved.starts_with("http://") || resolved.starts_with("https://") {
-            cdp.emit_event(CdpEventOut::FrameStartedLoading {
-                url: resolved.clone(),
-            });
+        let url = pending.url;
+        if url.starts_with("http://") || url.starts_with("https://") {
+            cdp.emit_event(CdpEventOut::FrameStartedLoading { url: url.clone() });
 
             let pending_prev: Rc<RefCell<Option<Page>>> = Rc::new(RefCell::new(current.take()));
             let prev_for_commit = Rc::clone(&pending_prev);
@@ -306,24 +301,26 @@ async fn check_and_follow_navigation(
 
             let profile = cdp.effective_profile(env.profile);
             let init_scripts = cdp.main_world_init_scripts();
-            let nav_res = navigate_with_init_scripts(CdpNavArgs {
-                url: resolved,
+            let nav_res = Box::pin(Page::navigate_with_tab_context_with_options(
+                &url,
                 profile,
-                client: env.client.clone(),
-                binding: env.binding.clone(),
-                max_iter: 3,
-                timeout: Some(Duration::from_secs(30)),
-                wait: None,
-                before_commit,
-                init_scripts,
-            })
+                env.client.clone(),
+                env.binding.clone(),
+                TabNavOptions {
+                    max_iterations: 3,
+                    nav_budget: Some(Duration::from_secs(30)),
+                    wait_opts: None,
+                    before_commit: Some(before_commit),
+                    init_scripts,
+                },
+            ))
             .await;
 
             match nav_res {
                 Ok(mut outcome) => {
                     pump_cross_tab_events(&mut outcome.page, env.meta, env.binding).await;
                     let contexts = cdp.on_page_committed(&mut outcome.page);
-                    let final_url = outcome.page.url().to_string();
+                    let final_url = outcome.page.url();
                     let final_title = outcome.page.title();
                     refresh_live_meta(&mut outcome.page, env.meta, env.binding);
                     *current = Some(outcome.page);
@@ -343,24 +340,25 @@ async fn check_and_follow_navigation(
     }
 
     if let Some(page) = current.as_mut() {
-        let live_href = read_live_location_href(page);
-        if !live_href.is_empty() && live_href != prev_url {
-            page.url = live_href.clone();
+        let url = page.url();
+        if url != cdp.known_url {
+            cdp.known_url.clone_from(&url);
             refresh_live_meta(page, env.meta, env.binding);
-            cdp.emit_event(CdpEventOut::NavigatedWithinDocument { url: live_href });
+            cdp.emit_event(CdpEventOut::NavigatedWithinDocument { url });
         }
     }
 }
 
-/// Poll all pending `awaitPromise: true` CDP evaluations after pumping the
-/// event loop for one bounded tick (never blocking incoming `TabCmd`s).
+/// Poll all pending `awaitPromise: true` CDP evaluations, after pumping the
+/// event loop for one bounded tick if `pump_event_loop` says so (never blocking
+/// incoming `TabCmd`s).
 pub(super) async fn poll_pending_cdp_evals(
     current: &mut Option<Page>,
     cdp: &mut CdpTabState,
     env: &CdpWorkerEnv<'_>,
     pump_event_loop: bool,
 ) {
-    if cdp.pending_evals.is_empty() {
+    if cdp.pending_evals.is_empty() && !pump_event_loop {
         return;
     }
     let Some(page) = current.as_mut() else {
@@ -368,9 +366,7 @@ pub(super) async fn poll_pending_cdp_evals(
         return;
     };
 
-    let prev_url = page.url().to_string();
     if pump_event_loop {
-        crate::js_runtime::module_loader::set_document_url(page.url());
         let _ = page
             .event_loop
             .run_until_idle(Duration::from_millis(20))
@@ -407,7 +403,10 @@ pub(super) async fn poll_pending_cdp_evals(
 
     if any_settled {
         refresh_live_meta(page, env.meta, env.binding);
-        check_and_follow_navigation(current, cdp, env, &prev_url).await;
+    }
+    // The page may have led to another one while it went on.
+    if any_settled || pump_event_loop {
+        check_and_follow_navigation(current, cdp, env).await;
     }
 }
 
@@ -523,7 +522,7 @@ async fn handle_cdp_call(
         CdpTabCmd::SetDocumentContent { html } => {
             let keep_url = current
                 .as_ref()
-                .map(|p| p.url().to_string())
+                .map(Page::url)
                 .unwrap_or_else(|| "about:blank".to_string());
             cdp.abort_pending_evals(
                 current.as_mut(),
@@ -534,19 +533,18 @@ async fn handle_cdp_call(
 
             let profile = cdp.effective_profile(env.profile);
             let init_scripts = cdp.main_world_init_scripts();
-            match build_html_page(
+            let new_page = Page::from_html_in_tab(
                 &html,
                 &keep_url,
-                profile,
-                env.client.clone(),
+                Some(profile),
+                Some(env.client.clone()),
                 env.binding.clone(),
                 init_scripts,
-            )
-            .await
-            {
+            );
+            match new_page.await {
                 Ok(mut page) => {
                     let contexts = cdp.on_page_committed(&mut page);
-                    let url = page.url().to_string();
+                    let url = page.url();
                     let title = page.title();
                     refresh_live_meta(&mut page, env.meta, env.binding);
                     *current = Some(page);
@@ -557,7 +555,7 @@ async fn handle_cdp_call(
                     }));
                 }
                 Err(e) => {
-                    let _ = reply.send(Err(HostError::Engine(e)));
+                    let _ = reply.send(Err(HostError::Engine(e.to_string())));
                 }
             }
         }
@@ -614,7 +612,6 @@ async fn handle_cdp_call(
             let page = current.as_mut().expect("page ensured");
             sync_http_cookies(page, env.client).await;
             pump_cross_tab_events(page, env.meta, env.binding).await;
-            let prev_url = page.url().to_string();
 
             match other {
                 CdpTabCmd::RuntimeEvaluate(params) => match start_evaluate(page, &params) {
@@ -625,7 +622,7 @@ async fn handle_cdp_call(
                         }
                         let _ = reply.send(res.map(CdpTabResponse::Evaluate));
                         poll_pending_cdp_evals(current, cdp, env, false).await;
-                        check_and_follow_navigation(current, cdp, env, &prev_url).await;
+                        check_and_follow_navigation(current, cdp, env).await;
                     }
                     StartEvalOutcome::Pending(handle) => {
                         cdp.pending_evals.push(PendingTabCdpEval { handle, reply });
@@ -644,7 +641,7 @@ async fn handle_cdp_call(
                             }
                             let _ = reply.send(res.map(CdpTabResponse::Evaluate));
                             poll_pending_cdp_evals(current, cdp, env, false).await;
-                            check_and_follow_navigation(current, cdp, env, &prev_url).await;
+                            check_and_follow_navigation(current, cdp, env).await;
                         }
                         StartEvalOutcome::Pending(handle) => {
                             cdp.pending_evals.push(PendingTabCdpEval { handle, reply });
@@ -681,6 +678,7 @@ async fn handle_cdp_call(
                 }
                 rest => {
                     let res = page.execute_cdp_cmd(rest).await;
+                    let res = crash_of(page).map_or(res, Err);
                     if res.is_ok() && !env.shutdown.is_signaled() && !env.inbox.is_closed() {
                         flush_post_command(page, env.meta, env.binding).await;
                     }
@@ -688,7 +686,7 @@ async fn handle_cdp_call(
                     // Follow link-click / form-submit navigation BEFORE replying to
                     // `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` so callers
                     // observe the new page deterministically with zero race window.
-                    check_and_follow_navigation(current, cdp, env, &prev_url).await;
+                    check_and_follow_navigation(current, cdp, env).await;
                     let _ = reply.send(res);
                     poll_pending_cdp_evals(current, cdp, env, false).await;
                 }

@@ -11,11 +11,10 @@ use deno_core::v8;
 use serde_json::{Map, Value};
 
 use super::ExtractError;
-use super::text::extract_node_visible_text;
 use crate::dom::node::NodeId;
 use crate::js_runtime::webidl::builder::v8_str;
-use crate::js_runtime::webidl::dom::arena_ops::with_dom;
-use crate::js_runtime::webidl::dom::wrapper::try_node_id;
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, query_selector_in_root, with_dom};
+use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 
 /// Maximum ancestor steps walked when evaluating inherited visibility constraints.
 const MAX_ANCESTOR_STEPS: usize = 10_000;
@@ -85,32 +84,31 @@ pub(super) fn read_opt_string_prop<'s>(
     safe_to_rust_string(scope, val)
 }
 
+/// The elements below `root` that match `selector`, in tree order. They are looked up
+/// in the document itself: no script hears of it, or can answer in its place.
+fn query(
+    scope: &mut v8::PinScope<'_, '_>,
+    root: v8::Local<'_, v8::Object>,
+    selector: &str,
+    first_only: bool,
+) -> Result<Vec<u32>, ExtractError> {
+    let Some(root) = try_node_id(scope, root.into()) else {
+        return Ok(Vec::new());
+    };
+    let found = query_selector_in_root(scope, root, selector, first_only);
+    check_not_terminated(scope)?;
+    found.map_or(Ok(Vec::new()), |found| {
+        found.map_err(ExtractError::InvalidSelector)
+    })
+}
+
 pub(super) fn query_first_on<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     root: v8::Local<'s, v8::Object>,
     selector: &str,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, ExtractError> {
-    let qs = safe_get_prop(scope, root, "querySelector")?
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .ok_or_else(|| ExtractError::Engine("querySelector unavailable on scope".to_string()))?;
-    let sel_v8 = v8_str(scope, selector)
-        .ok_or_else(|| ExtractError::Engine("failed to allocate V8 selector string".to_string()))?;
-
-    v8::tc_scope!(let tc, scope);
-    let Some(res) = qs.call(tc, root.into(), &[sel_v8.into()]) else {
-        if tc.has_terminated() {
-            return Err(terminated_err());
-        }
-        let msg = tc
-            .exception()
-            .and_then(|e| e.to_string(tc).map(|s| s.to_rust_string_lossy(tc)))
-            .unwrap_or_else(|| format!("invalid selector '{selector}'"));
-        return Err(ExtractError::InvalidSelector(msg));
-    };
-    if res.is_null_or_undefined() {
-        return Ok(None);
-    }
-    Ok(v8::Local::<v8::Object>::try_from(res).ok())
+    let found = query(scope, root, selector, true)?;
+    Ok(found.first().and_then(|node| wrap_node(scope, *node)))
 }
 
 pub(super) fn query_all_on<'s>(
@@ -118,69 +116,18 @@ pub(super) fn query_all_on<'s>(
     root: v8::Local<'s, v8::Object>,
     selector: &str,
 ) -> Result<Vec<v8::Local<'s, v8::Object>>, ExtractError> {
-    let qsa = safe_get_prop(scope, root, "querySelectorAll")?
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .ok_or_else(|| ExtractError::Engine("querySelectorAll unavailable on scope".to_string()))?;
-    let sel_v8 = v8_str(scope, selector)
-        .ok_or_else(|| ExtractError::Engine("failed to allocate V8 selector string".to_string()))?;
-
-    v8::tc_scope!(let tc, scope);
-    let Some(res) = qsa.call(tc, root.into(), &[sel_v8.into()]) else {
-        if tc.has_terminated() {
-            return Err(terminated_err());
-        }
-        let msg = tc
-            .exception()
-            .and_then(|e| e.to_string(tc).map(|s| s.to_rust_string_lossy(tc)))
-            .unwrap_or_else(|| format!("invalid selector '{selector}'"));
-        return Err(ExtractError::InvalidSelector(msg));
-    };
-    let Ok(list) = v8::Local::<v8::Object>::try_from(res) else {
-        return Ok(Vec::new());
-    };
-    let len = safe_get_prop(tc, list, "length")?
-        .and_then(|v| v.uint32_value(tc))
-        .unwrap_or(0);
-    let mut items = Vec::with_capacity(len as usize);
-    for i in 0..len {
-        v8::tc_scope!(let idx_tc, tc);
-        let item = list.get_index(idx_tc, i);
-        if idx_tc.has_terminated() {
-            return Err(terminated_err());
-        }
-        if let Some(val) = item
-            && let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
-        {
-            items.push(obj);
-        }
-    }
-    Ok(items)
+    let found = query(scope, root, selector, false)?;
+    let found = found.into_iter();
+    Ok(found.filter_map(|node| wrap_node(scope, node)).collect())
 }
 
-pub(super) fn read_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    el: v8::Local<'s, v8::Object>,
+pub(super) fn read_attribute(
+    scope: &mut v8::PinScope<'_, '_>,
+    el: v8::Local<'_, v8::Object>,
     name: &str,
-) -> Result<Option<String>, ExtractError> {
-    let Some(get_attr_fn) = safe_get_prop(scope, el, "getAttribute")?
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    else {
-        return Ok(None);
-    };
-    let Some(key) = v8_str(scope, name) else {
-        return Ok(None);
-    };
-    v8::tc_scope!(let tc, scope);
-    let Some(val) = get_attr_fn.call(tc, el.into(), &[key.into()]) else {
-        if tc.has_terminated() {
-            return Err(terminated_err());
-        }
-        return Ok(None);
-    };
-    if val.is_null_or_undefined() {
-        return Ok(None);
-    }
-    safe_to_rust_string(tc, val)
+) -> Option<String> {
+    let node = try_node_id(scope, el.into())?;
+    with_dom(scope, |dom| get_attr(dom, node, name)).flatten()
 }
 
 pub(super) fn read_all_attributes<'s>(
@@ -194,7 +141,7 @@ pub(super) fn read_all_attributes<'s>(
                 && let Some(elem) = node.as_element()
             {
                 for attr in &elem.attrs {
-                    sorted.insert(attr.name.local.clone(), attr.value.clone());
+                    sorted.insert(attr.name.qualified().into_owned(), attr.value.clone());
                 }
             }
             sorted
@@ -336,7 +283,7 @@ fn is_hidden_by_closed_details<'s>(
         return Ok(false);
     }
     let is_open = safe_get_prop(scope, parent, "open")?.is_some_and(|v| v.boolean_value(scope))
-        || read_attribute(scope, parent, "open")?.is_some();
+        || read_attribute(scope, parent, "open").is_some();
     if is_open {
         return Ok(false);
     }
@@ -483,20 +430,22 @@ pub(super) fn read_visible_bounding_box<'s>(
     Ok(Some((x, y, w, h)))
 }
 
-pub(super) fn read_visible_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    el: v8::Local<'s, v8::Object>,
-) -> Result<String, ExtractError> {
-    if let Some(nid) = try_node_id(scope, el.into())
-        && let Some(text) = with_dom(scope, |dom| {
-            extract_node_visible_text(dom, NodeId::from_raw(nid))
-        })
-    {
-        return Ok(text);
-    }
-    Ok(read_opt_string_prop(scope, el, "textContent")?
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default())
+/// The text of each of `nodes` as a person reads it. Of an element that is not on the
+/// page it is the whole text.
+pub(super) fn read_visible_texts(
+    scope: &mut v8::PinScope<'_, '_>,
+    nodes: &[u32],
+) -> Result<Vec<String>, ExtractError> {
+    let texts = crate::view::element_texts(scope, nodes);
+    check_not_terminated(scope)?;
+    let whole_text = |node: &u32| {
+        let text = with_dom(scope, |dom| dom.text_content(NodeId::from_raw(*node)));
+        text.unwrap_or_default().trim().to_string()
+    };
+    let texts = texts.into_iter().zip(nodes);
+    Ok(texts
+        .map(|(text, node)| text.unwrap_or_else(|| whole_text(node)))
+        .collect())
 }
 
 #[cfg(test)]

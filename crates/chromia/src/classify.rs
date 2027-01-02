@@ -3,7 +3,7 @@
 //! Before this module there were **three divergent classifiers** that
 //! tagged the same body differently depending on which one you asked:
 //!
-//! - `page.rs::body_has_challenge_marker` — ungated strong markers,
+//! - `page.rs::is_anti_bot_challenge` — ungated strong markers,
 //!   weak markers gated `< 50 KB`, edge/sensor split at `50 KB`,
 //!   render-incomplete `< 5 KB`.
 //! - `holistic_sweep.rs::classify` — interstitial gate `< 30 KB`,
@@ -119,7 +119,8 @@ const PHRASE: &[(&str, &str)] = &[
     ("just a moment", "ManagedChallenge-CHL"),
     ("checking your browser", "ManagedChallenge-CHL"),
     ("captcha-delivery.com", "Interstitial-CHL"),
-    ("press &amp; hold", "HoldChallenge-PaH"),
+    ("press &amp; hold", "HoldChallenge-PaH"), // in text
+    ("press & hold", "HoldChallenge-PaH"),     // in a script
     ("pardon our interruption", "SensorChallenge-CHL"),
 ];
 
@@ -228,18 +229,20 @@ fn verdict_for(tag: &str, len: usize) -> ChallengeVerdict {
 pub fn engine_classify(body: &str) -> EngineClass {
     let lower = body.to_lowercase();
     let len = body.len();
+    // Several times faster than `str::contains`, which counts for a large page.
+    let contains = |n: &str| memchr::memmem::find(lower.as_bytes(), n.as_bytes()).is_some();
 
     let tag: &'static str = 'tag: {
         for (n, t) in UNAMBIGUOUS {
-            if lower.contains(n) {
+            if contains(n) {
                 break 'tag t;
             }
         }
         // AWS-WAF: an envelope marker is a live challenge ONLY when co-signed by
         // an active PoW loader. A solved page retains the config vars but
         // drops the loader, so it must NOT be tagged. See AWSWAF_MARKERS doc.
-        if AWSWAF_MARKERS.iter().any(|n| lower.contains(n))
-            && AWSWAF_ACTIVE_LOADER.iter().any(|n| lower.contains(n))
+        if AWSWAF_MARKERS.iter().any(|n| contains(n))
+            && AWSWAF_ACTIVE_LOADER.iter().any(|n| contains(n))
         {
             break 'tag "AWS-WAF-CHL";
         }
@@ -424,6 +427,9 @@ mod tests {
         let pah = r#"<html><body><p>Press &amp; Hold to confirm</p></body></html>"#;
         assert_eq!(engine_classify(pah).tag, "HoldChallenge-PaH");
         assert!(engine_classify(pah).verdict.is_challenge());
+        // Also if a script writes it, where `&` stands for itself.
+        let script = r#"<html><body><script>show("Press & Hold")</script></body></html>"#;
+        assert_eq!(engine_classify(script).tag, "HoldChallenge-PaH");
     }
 
     // FP-B5 regression: AWS-WAF token-challenge markers

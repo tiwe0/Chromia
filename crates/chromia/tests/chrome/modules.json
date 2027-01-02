@@ -1,0 +1,45 @@
+{
+  "import('lodash')": "TypeError TypeError: Failed to resolve module specifier 'lodash'",
+  "import('@scope/pkg')": "TypeError TypeError: Failed to resolve module specifier '@scope/pkg'",
+  "import('http://[')": "TypeError TypeError: Failed to resolve module specifier 'http://['",
+  "import('./x')": "TypeError TypeError: Failed to fetch dynamically imported module: ORIGIN/x",
+  "import('')": "TypeError TypeError: Failed to resolve module specifier ''",
+  "import(' ')": "TypeError TypeError: Failed to resolve module specifier ' '",
+  "import('foo:bar')": "TypeError TypeError: Failed to fetch dynamically imported module: foo:bar",
+  "import('file:///etc/passwd')": "TypeError TypeError: Failed to fetch dynamically imported module: file:///etc/passwd",
+  "import('javascript:1')": "TypeError TypeError: Failed to fetch dynamically imported module: javascript:1",
+  "blob": [
+    "a=Array [1]",
+    "default=Number 42"
+  ],
+  "blob with charset": [
+    "default=Number 42"
+  ],
+  "blob in capitals": [
+    "default=Number 42"
+  ],
+  "blob without type": "TypeError TypeError: Failed to fetch dynamically imported module: BLOB",
+  "blob of a page": "TypeError TypeError: Failed to fetch dynamically imported module: BLOB",
+  "blob with json": [
+    "default=Object {\"a\":[1]}"
+  ],
+  "blob with +json": [
+    "default=Array [2]"
+  ],
+  "json without type": "TypeError TypeError: Failed to fetch dynamically imported module: BLOB",
+  "script as json": "TypeError TypeError: Failed to fetch dynamically imported module: BLOB",
+  "invalid json": "SyntaxError SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+  "revoked blob": "TypeError TypeError: Failed to fetch dynamically imported module: BLOB",
+  "data": [
+    "default=Number 42"
+  ],
+  "data without type": "TypeError TypeError: Failed to fetch dynamically imported module: data:,export default 42",
+  "data with json": [
+    "default=Object {\"a\":1}"
+  ],
+  "throws": "RangeError RangeError: no",
+  "syntax error": "SyntaxError SyntaxError: Unexpected token '<'",
+  "static bare import": "TypeError TypeError: Failed to resolve module specifier \"lodash\". Relative references must start with either \"/\", \"./\", or \"../\".",
+  "static import of nothing": "TypeError TypeError: Failed to fetch dynamically imported module: BLOB",
+  "static import of a name that is missing": "SyntaxError SyntaxError: The requested module 'data:text/javascript,' does not provide an export named 'a'"
+}

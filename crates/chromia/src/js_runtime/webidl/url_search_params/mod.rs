@@ -15,8 +15,8 @@ use deno_core::v8;
 pub use init::{UrlSearchParamsState, parse_urlencoded, serialize_urlencoded};
 
 use super::builder::{
-    InterfaceBuilder, make_array_iterator, require_construct_call, set_symbol_iterator_alias,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, make_array_iterator, require_construct_call, throw_type_error,
+    to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 
@@ -475,12 +475,7 @@ fn usp_values<'s>(
     }
 }
 
-fn link_iterator_alias(scope: &mut v8::PinScope) {
-    set_symbol_iterator_alias(scope, InterfaceId::UrlSearchParams, "entries");
-}
-
-/// Install the native `URLSearchParams` interface and register its
-/// `[Symbol.iterator]` alias hook for child iframe realms.
+/// Install the native `URLSearchParams` interface.
 pub fn install(scope: &mut v8::PinScope) {
     InterfaceBuilder::new(scope, InterfaceId::UrlSearchParams, usp_ctor, 0)
         .getter("size", get_size)
@@ -493,10 +488,8 @@ pub fn install(scope: &mut v8::PinScope) {
         .method("sort", usp_sort, 0)
         .method("toString", usp_to_string, 0)
         .method("forEach", usp_for_each, 1)
-        .method("entries", usp_entries, 0)
+        .iterator_method("entries", usp_entries)
         .method("keys", usp_keys, 0)
         .method("values", usp_values, 0)
         .finish();
-    link_iterator_alias(scope);
-    WebIdlStore::register_context_hook(scope, link_iterator_alias);
 }

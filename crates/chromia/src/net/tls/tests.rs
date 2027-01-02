@@ -259,6 +259,87 @@ fn test_shuffle_is_full_fisher_yates() {
     assert_ne!(p1, p2, "Shuffle should be non-deterministic");
 }
 
+#[test]
+fn connectors_share_one_root_store() {
+    let connectors = [
+        crate::stealth::presets::chrome_160_macos(),
+        crate::stealth::presets::firefox_135_macos(),
+    ]
+    .map(|profile| chrome_connector(&profile).expect("connector"));
+    let [chrome, firefox] = connectors.each_ref().map(|c| c.context().cert_store());
+    assert_eq!(chrome.as_ptr(), firefox.as_ptr());
+}
+
+/// A server for one connection with a new certificate for `localhost` that
+/// nobody has signed. Returns its address and the certificate.
+async fn self_signed_server() -> (std::net::SocketAddr, X509) {
+    use boring2::ssl::SslAcceptor;
+    use tokio::net::TcpListener;
+
+    let (cert, key) = generate_loopback_cert_and_key();
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+    acceptor.set_private_key(&key).unwrap();
+    acceptor.set_certificate(&cert).unwrap();
+    let acceptor = acceptor.build();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let _ = tokio_boring2::accept(&acceptor, stream).await;
+    });
+    (addr, cert)
+}
+
+/// A server certificate no trusted root has signed must end the handshake.
+#[tokio::test]
+async fn untrusted_certificates_are_refused() {
+    let (addr, _) = self_signed_server().await;
+    let profile = crate::stealth::presets::chrome_160_macos();
+    let connector = chrome_connector(&profile).expect("connector");
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let refused = connect_tls(&connector, &profile, "localhost", tcp)
+        .await
+        .expect_err("a self-signed certificate must be refused")
+        .to_string();
+    assert!(refused.contains("CERTIFICATE_VERIFY_FAILED"), "{refused}");
+}
+
+/// A trusted certificate is good only for the hosts it names.
+#[tokio::test]
+async fn a_certificate_must_name_the_host() {
+    let profile = crate::stealth::presets::chrome_160_macos();
+    let connector = chrome_connector(&profile).expect("connector");
+    for (host, accepted) in [("localhost", true), ("localhost.example", false)] {
+        let (addr, cert) = self_signed_server().await;
+        let mut trusted = X509StoreBuilder::new().unwrap();
+        trusted.add_cert(cert).unwrap();
+        let mut config = configure_connection(&connector, &profile, host).expect("config");
+        config.set_verify_cert_store(trusted.build()).unwrap();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let handshake = tokio_boring2::connect(config, host, tcp).await;
+        assert_eq!(handshake.is_ok(), accepted, "{host}: {handshake:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the internet"]
+async fn public_sites_are_verified() {
+    let profile = crate::stealth::presets::chrome_160_macos();
+    let connector = chrome_connector(&profile).expect("connector");
+    for (host, accepted) in [
+        ("example.com", true),
+        ("expired.badssl.com", false),
+        ("wrong.host.badssl.com", false),
+        ("self-signed.badssl.com", false),
+        ("untrusted-root.badssl.com", false),
+    ] {
+        let tcp = TcpStream::connect((host, 443)).await.expect(host);
+        let handshake = connect_tls(&connector, &profile, host, tcp).await;
+        assert_eq!(handshake.is_ok(), accepted, "{host}: {:?}", handshake.err());
+    }
+}
+
 /// Generate a self-signed loopback ECDSA P-256 certificate valid for `"localhost"`
 /// plus its private key, using only `boring2` (zero extra test crates).
 fn generate_loopback_cert_and_key() -> (
@@ -334,6 +415,17 @@ fn generate_loopback_cert_and_key() -> (
     (builder.build(), pkey)
 }
 
+/// A connector with a ticket cache that trusts only `ca`.
+fn connector_trusting(
+    ca: X509,
+    profile: &crate::stealth::StealthProfile,
+    cache: &Arc<TlsSessionCache>,
+) -> SslConnector {
+    let mut roots = X509StoreBuilder::new().expect("store");
+    roots.add_cert(ca).expect("add ca");
+    connector_with_roots(profile, Some(Arc::clone(cache)), None, roots.build()).expect("connector")
+}
+
 /// Real loopback BoringSSL TLS 1.3 session ticket resumption test:
 /// - Proves `ssl.session_reused() == true` on the 2nd connection using our
 ///   actual `chrome_connector_with_session_cache` + `connect_tls_for_target`
@@ -379,13 +471,7 @@ async fn loopback_tls13_session_resumption_isolation_single_use_and_safari_no_ti
 
     let chrome = crate::stealth::presets::chrome_160_macos();
     let cache_a = Arc::new(TlsSessionCache::default());
-    let conn_a = chrome_connector_with_session_cache_and_ca(
-        &chrome,
-        Some(Arc::clone(&cache_a)),
-        None,
-        cert.clone(),
-    )
-    .expect("connector A");
+    let conn_a = connector_trusting(cert.clone(), &chrome, &cache_a);
 
     // 1. Cold handshake on profile A -> full handshake, receives TLS 1.3 NewSessionTicket.
     let tcp1 = TcpStream::connect(addr).await.expect("tcp1");
@@ -453,13 +539,7 @@ async fn loopback_tls13_session_resumption_isolation_single_use_and_safari_no_ti
     // 4. Profile isolation: second independent connector/cache connecting to the
     //    same server MUST NOT see profile A's tickets.
     let cache_b = Arc::new(TlsSessionCache::default());
-    let conn_b = chrome_connector_with_session_cache_and_ca(
-        &chrome,
-        Some(Arc::clone(&cache_b)),
-        None,
-        cert.clone(),
-    )
-    .expect("connector B");
+    let conn_b = connector_trusting(cert.clone(), &chrome, &cache_b);
     let tcp_b = TcpStream::connect(addr).await.expect("tcp_b");
     let s_b = connect_tls_for_target(&conn_b, &chrome, "localhost", addr.port(), tcp_b)
         .await
@@ -472,13 +552,7 @@ async fn loopback_tls13_session_resumption_isolation_single_use_and_safari_no_ti
     // 5. Safari iOS (`NO_TICKET`): must neither store tickets nor resume.
     let safari = crate::stealth::presets::iphone_15_pro_safari_18();
     let cache_safari = Arc::new(TlsSessionCache::default());
-    let conn_safari = chrome_connector_with_session_cache_and_ca(
-        &safari,
-        Some(Arc::clone(&cache_safari)),
-        None,
-        cert,
-    )
-    .expect("connector safari");
+    let conn_safari = connector_trusting(cert, &safari, &cache_safari);
     for attempt in 0..2 {
         let tcp_s = TcpStream::connect(addr).await.expect("tcp_s");
         let mut s_s =

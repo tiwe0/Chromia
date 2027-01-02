@@ -12,7 +12,6 @@
 
 use chromia::dom::Dom;
 use chromia::js_runtime::extensions::console_ext::console_extension;
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::{ConsoleLevel, DomState};
@@ -23,14 +22,13 @@ use std::time::Instant;
 
 fn make_native_runtime(is_worker: bool) -> JsRuntime {
     let mut rt = JsRuntime::new(RuntimeOptions {
-        extensions: vec![console_extension::init(), timer_extension::init()],
+        extensions: vec![console_extension::init()],
         ..Default::default()
     });
     {
         let op_state = rt.op_state();
         let mut borrowed = op_state.borrow_mut();
         borrowed.put(DomState::new(Dom::new()));
-        borrowed.put(TimerState::new());
         borrowed.put(InternalPageState::default());
     }
     let ctx = rt.main_context();
@@ -395,7 +393,7 @@ async fn timers_native_shape_execution_unref_and_warm_reuse() {
     {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::timers::cancel_all_timers_native(scope);
+        webidl::timers::reset_for_reuse(scope);
     }
     rt.run_event_loop(PollEventLoopOptions::default())
         .await
@@ -535,7 +533,7 @@ async fn set_interval_throwing_callback_continues_and_cleans_up_on_clear() {
             }
         }, 5);
 
-        // Cancel-then-throw must immediately clean up PRIV_TIMER_CBS & TimerState.pending.
+        // Nothing may be left of one that is cleared and then throws.
         globalThis.__clearThenThrowRan = false;
         const iv2 = setInterval(() => {
             globalThis.__clearThenThrowRan = true;
@@ -576,13 +574,11 @@ async fn set_interval_throwing_callback_continues_and_cleans_up_on_clear() {
         "HTML §8.6: throwing in tick 1 of setInterval must NOT kill tick 2"
     );
 
-    let pending_len = {
-        let op_state = rt.op_state();
-        let borrowed = op_state.borrow();
-        borrowed.borrow::<TimerState>().pending.len()
-    };
+    let ctx = rt.main_context();
+    v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
     assert_eq!(
-        pending_len, 0,
-        "TimerState.pending must be empty after cleared/throwing intervals"
+        webidl::timers::pending(scope),
+        0,
+        "nothing may be left of cleared and throwing intervals"
     );
 }

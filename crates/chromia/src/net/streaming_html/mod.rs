@@ -11,11 +11,12 @@
 
 mod preloader;
 
-pub(crate) use preloader::{LiveHtmlPreloader, collect_stylesheet_nonces, csp_allows_subresource};
+pub(crate) use preloader::{LiveHtmlPreloader, csp_allows_subresource};
 
 use super::error::NetError;
 use super::h1_client::H1StreamEvent;
 use super::h2_client::H2StreamEvent;
+use super::lock::lock;
 use super::policy::ResourceType;
 use super::{
     HttpClient, Method, Response, TimingStats, compression, effective_port, h1_client, h2_client,
@@ -35,39 +36,50 @@ pub(crate) fn build_response_from_parts(
     body: Vec<u8>,
     url: &str,
 ) -> Result<Response, NetError> {
-    let status = parts.status.as_u16();
-    let status_text = parts.status.canonical_reason().unwrap_or("").to_string();
-    let (resp_headers, set_cookies) = split_h2_headers(&parts.headers);
-    let decompressed = compression::decompress(&body, content_encoding(&resp_headers))?;
-    Ok(Response {
-        status,
-        status_text,
-        headers: resp_headers,
+    let mut response = head_of_parts(&parts, url);
+    response.body = compression::decompress(&body, content_encoding(&response.headers))?;
+    Ok(response)
+}
+
+/// The [`Response`] that HTTP/2 response parts begin. It has no body yet.
+pub(super) fn head_of_parts(parts: &http::response::Parts, url: &str) -> Response {
+    let (headers, set_cookies) = split_h2_headers(&parts.headers);
+    Response {
+        status: parts.status.as_u16(),
+        status_text: parts.status.canonical_reason().unwrap_or("").to_string(),
+        headers,
         set_cookies,
-        body: decompressed,
+        body: Vec::new(),
         url: url.to_string(),
         accept_ch_upgrade: false,
         timings: TimingStats::default(),
-    })
+    }
 }
 
 /// Build a [`Response`] from an HTTP/1.1 [`h1_client::RawResponse`].
 pub(crate) fn build_response_from_raw(
-    raw: h1_client::RawResponse,
+    mut raw: h1_client::RawResponse,
     url: &str,
 ) -> Result<Response, NetError> {
-    let (resp_headers, set_cookies) = split_h1_headers(&raw.headers);
-    let decompressed = compression::decompress(&raw.body, content_encoding(&resp_headers))?;
-    Ok(Response {
+    let body = std::mem::take(&mut raw.body);
+    let mut response = head_of_raw(raw, url);
+    response.body = compression::decompress(&body, content_encoding(&response.headers))?;
+    Ok(response)
+}
+
+/// The [`Response`] that an HTTP/1.1 answer begins. It has no body yet.
+pub(super) fn head_of_raw(raw: h1_client::RawResponse, url: &str) -> Response {
+    let (headers, set_cookies) = split_h1_headers(&raw.headers);
+    Response {
         status: raw.status,
         status_text: raw.status_text,
-        headers: resp_headers,
+        headers,
         set_cookies,
-        body: decompressed,
+        body: Vec::new(),
         url: url.to_string(),
         accept_ch_upgrade: false,
         timings: TimingStats::default(),
-    })
+    }
 }
 
 fn split_h2_headers(map: &http::HeaderMap) -> (HashMap<String, String>, Vec<String>) {
@@ -103,7 +115,7 @@ fn header_ci<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a
         .map(|(_, v)| v.as_str())
 }
 
-fn content_encoding(headers: &HashMap<String, String>) -> &str {
+pub(super) fn content_encoding(headers: &HashMap<String, String>) -> &str {
     header_ci(headers, "content-encoding")
         .map(str::trim)
         .unwrap_or("")
@@ -135,6 +147,14 @@ fn extract_csp_headers(headers: &HashMap<String, String>) -> (Vec<String>, Vec<S
 pub(crate) trait HtmlChunkSink {
     fn on_html_chunk(&mut self, chunk: &[u8]);
     fn finish(&mut self);
+}
+
+impl HtmlChunkSink for Vec<u8> {
+    fn on_html_chunk(&mut self, chunk: &[u8]) {
+        self.extend_from_slice(chunk);
+    }
+
+    fn finish(&mut self) {}
 }
 
 impl HtmlChunkSink for StreamingPreloadController {
@@ -171,14 +191,14 @@ enum DecoderBackend {
 
 /// Incremental wire-chunk decompressor supporting `identity`, `gzip`, `deflate`,
 /// `br`, and `zstd`, with automatic fallback to `compression::decompress` at EOF.
-struct StreamingDecompressor {
+pub(super) struct StreamingDecompressor {
     backend: DecoderBackend,
     emitted_any: bool,
     failed: bool,
 }
 
 impl StreamingDecompressor {
-    fn new(encoding_raw: &str) -> Self {
+    pub(super) fn new(encoding_raw: &str) -> Self {
         let backend = match encoding_raw.trim().to_ascii_lowercase().as_str() {
             "" | "identity" => DecoderBackend::Identity,
             "gzip" => {
@@ -223,7 +243,13 @@ impl StreamingDecompressor {
         }
     }
 
-    fn push_wire(&mut self, wire_chunk: &[u8], sink: &mut dyn HtmlChunkSink) {
+    /// Whether nothing more can be read: the encoding is unknown, or what has come
+    /// does not fit to it.
+    pub(super) fn has_failed(&self) -> bool {
+        self.failed || matches!(self.backend, DecoderBackend::FallbackOnly)
+    }
+
+    pub(super) fn push_wire(&mut self, wire_chunk: &[u8], sink: &mut dyn HtmlChunkSink) {
         if wire_chunk.is_empty() || self.failed {
             return;
         }
@@ -491,9 +517,9 @@ where
     }
 
     if !has_header(&hdrs, "cookie") {
-        let jar = client.cookies.lock().await;
-        if let Some(cookie_str) = jar.cookies_for(&parsed) {
-            insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
+        let cookies = lock(&client.cookies).cookies_for(&parsed);
+        if let Some(cookies) = cookies {
+            insert_before_priority(&mut hdrs, "cookie".to_string(), cookies);
         }
     }
 

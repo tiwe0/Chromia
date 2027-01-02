@@ -14,6 +14,7 @@ pub mod csp;
 pub mod download;
 pub mod error;
 pub mod geo_probe;
+mod h1_body;
 pub mod h1_client;
 pub mod h2_client;
 mod h2_retry;
@@ -25,11 +26,14 @@ pub(crate) mod intercept_hooks;
 // "internal testing/evaluation" carve-out. See ja4h.rs and LICENSE-NOTE.md.
 #[cfg(test)]
 pub(crate) mod ja4h;
+pub(crate) mod live_answer;
+pub(crate) mod lock;
 pub mod meter;
 pub mod policy;
 pub mod pool;
 pub mod proxy;
 pub mod quic;
+mod session;
 pub mod streaming_html;
 pub mod subresource_cache;
 pub mod tcp;
@@ -50,6 +54,7 @@ pub use policy::{
     MAX_URL_PATTERN_LEN, MockPayload, MockResponseRule, NetworkPolicy, PolicyDecision, PolicyError,
     ResourceType, UrlPattern, infer_resource_type,
 };
+pub(crate) use session::{ENOUGH_SESSIONS, Session};
 pub use subresource_cache::{
     CachedSubresource, DEFAULT_IMMUTABLE_TTL_SECS, DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES,
     MAX_CACHE_TTL_SECS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,
@@ -64,10 +69,10 @@ use bytes::Bytes;
 use cookies::CookieJar;
 use error::NetError;
 use http2::client::SendRequest;
+use lock::lock;
 use pool::ConnectionPool;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use url::Url;
 
 #[derive(Debug, Clone)]
@@ -140,13 +145,13 @@ impl Default for QuicPool {
 
 impl QuicPool {
     async fn get(&self, host: &str, port: u16) -> Option<quinn::Connection> {
-        let pool = self.inner.lock().await;
+        let pool = lock(&self.inner);
         let key = (host.to_string(), port);
         pool.get(&key).cloned()
     }
 
     async fn put(&self, host: &str, port: u16, conn: quinn::Connection) {
-        let mut pool = self.inner.lock().await;
+        let mut pool = lock(&self.inner);
         pool.insert((host.to_string(), port), conn);
     }
 }
@@ -213,21 +218,12 @@ pub fn shared_session() -> SharedSession {
 /// `aws-waf-token`) never reached the reload. Writing here too guarantees the
 /// session jar (and thus the reload GET) sees it. Honors deletions via
 /// [`CookieJar::set_cookies`]. No-op under `CHROMIA_NO_SHARED_SESSION`.
-/// Uses `try_lock` (the jar is never held across an await during synchronous
-/// JS execution); returns `false` only under genuine contention.
-pub fn set_shared_cookie_sync(url: &Url, raw: &str) -> bool {
+pub fn set_shared_cookie_sync(url: &Url, raw: &str) {
     if std::env::var("CHROMIA_NO_SHARED_SESSION").is_ok() {
-        return false;
+        return;
     }
     let cookies = shared_session().cookies;
-
-    match cookies.try_lock() {
-        Ok(mut jar) => {
-            jar.set_cookies(url, &[raw.to_string()]);
-            true
-        }
-        Err(_) => false,
-    }
+    lock(&cookies).set_cookies(url, &[raw.to_string()]);
 }
 
 #[derive(Clone)]
@@ -644,7 +640,7 @@ impl HttpClient {
             let k = k.to_ascii_lowercase();
             k == "accept-ch" || k == "critical-ch"
         }) {
-            let mut origins = self.accept_ch_origins.lock().await;
+            let mut origins = lock(&self.accept_ch_origins);
             if !origins.contains(host) {
                 origins.insert(host.to_string());
                 return true;
@@ -668,7 +664,7 @@ impl HttpClient {
 
     /// Return `true` if `host` has previously sent `Accept-CH`.
     pub async fn has_accept_ch(&self, host: &str) -> bool {
-        self.accept_ch_origins.lock().await.contains(host)
+        lock(&self.accept_ch_origins).contains(host)
     }
 
     /// Fetch the challenge vendor's `/mfc` endpoint for `host` if we have a
@@ -771,8 +767,7 @@ impl HttpClient {
 
     /// Inject cookies from external sources (e.g., JS document.cookie).
     pub async fn inject_cookies(&self, url: &Url, cookies: &[String]) {
-        let mut jar = self.cookies.lock().await;
-        jar.set_cookies(url, cookies);
+        lock(&self.cookies).set_cookies(url, cookies);
     }
 
     /// Connect TCP+TLS and perform HTTP/2 handshake, returning a sender plus
@@ -792,7 +787,7 @@ impl HttpClient {
         // Check ALPN
         let alpn = tls::negotiated_alpn(&tls_stream);
         if alpn != Some(b"h2") {
-            self.h1_only_hosts.lock().await.insert(host.to_string());
+            lock(&self.h1_only_hosts).insert(host.to_string());
             return Err(NetError::Http("ALPN negotiated http/1.1, not h2".into()));
         }
 
@@ -835,7 +830,7 @@ impl HttpClient {
             pool::ConnectSlot::Cached(sender, conn_gen) => Ok((sender, conn_gen)),
             pool::ConnectSlot::LeaderFailed(msg) => Err(NetError::Http(msg)),
             pool::ConnectSlot::Leader(guard) => {
-                if self.h1_only_hosts.lock().await.contains(host) {
+                if lock(&self.h1_only_hosts).contains(host) {
                     let msg = "host is http/1.1 only (cached)".to_string();
                     guard.finish_err(msg.clone());
                     return Err(NetError::Http(msg));
@@ -1030,7 +1025,7 @@ impl HttpClient {
         if set_cookies.is_empty() {
             return;
         }
-        let mut jar = self.cookies.lock().await;
+        let mut jar = lock(&self.cookies);
         jar.set_cookies(url, set_cookies);
         // Isolated clients own private jars and must never read or write the
         // process-global CHROMIA_COOKIE_JAR file.
@@ -1285,8 +1280,7 @@ impl HttpClient {
     /// Snapshot all cookies for a URL as a "name=value; name2=value2" string.
     /// Used by document.cookie getter to unify JS-visible cookies with the network jar.
     pub async fn cookies_for_url(&self, url: &Url) -> Option<String> {
-        let jar = self.cookies.lock().await;
-        jar.cookies_for(url)
+        lock(&self.cookies).cookies_for(url)
     }
 
     /// Evict any pooled HTTP/2 connection to the given host. The next request
@@ -1300,30 +1294,17 @@ impl HttpClient {
     /// Set cookies for a URL from a raw Set-Cookie-style string.
     /// Used by document.cookie setter.
     pub async fn set_cookie_str(&self, url: &Url, raw: &str) {
-        let mut jar = self.cookies.lock().await;
-        jar.set_cookies(url, &[raw.to_string()]);
+        self.set_cookie_str_sync(url, raw);
     }
 
     /// Synchronous cookie write. The
     /// `document.cookie` setter must persist into the jar SYNCHRONOUSLY:
     /// challenge.js deposits the `aws-waf-token` via `document.cookie` in the
-    /// last microtasks before `location.reload()`, and the previous
-    /// fire-and-forget async `op_cookie_set` future was torn down before it
-    /// ran — so the reload re-fetched without the token (verified on imdb:
+    /// last microtasks before `location.reload()`. What is only started there
+    /// never runs, and the reload re-fetches without the token (verified on imdb:
     /// document.cookie had the token but the shared jar was empty → 202 stub).
-    ///
-    /// The jar mutex is never held across an await during synchronous JS
-    /// execution, so `try_lock` succeeds in the common case. Returns `false`
-    /// only under genuine contention, where the caller falls back to the
-    /// async op. No new blocking in the async runtime.
-    pub fn set_cookie_str_sync(&self, url: &Url, raw: &str) -> bool {
-        match self.cookies.try_lock() {
-            Ok(mut jar) => {
-                jar.set_cookies(url, &[raw.to_string()]);
-                true
-            }
-            Err(_) => false,
-        }
+    pub fn set_cookie_str_sync(&self, url: &Url, raw: &str) {
+        lock(&self.cookies).set_cookies(url, &[raw.to_string()]);
     }
 
     /// Drop every cookie whose stored-domain is a host-suffix match of
@@ -1332,8 +1313,7 @@ impl HttpClient {
     /// collision band-aid where a fresh nav to one
     /// identity must NOT inherit cookies from the sister identity.
     pub async fn clear_cookies_for_domain(&self, target_domain: &str) -> usize {
-        let mut jar = self.cookies.lock().await;
-        jar.clear_for_domain(target_domain)
+        lock(&self.cookies).clear_for_domain(target_domain)
     }
 
     /// Build a Response from HTTP/2 response parts and body.

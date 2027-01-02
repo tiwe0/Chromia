@@ -7,17 +7,18 @@
 //! wrapper — ZERO `v8::Global` strong roots!
 
 use super::super::arena_ops::{
-    child_element_ids, mark_layout_and_maybe_style_dirty, subtree_contains_tag, with_dom,
-    with_dom_mut, with_dom_state_mut,
+    mark_layout_and_maybe_style_dirty, subtree_contains_tag, with_dom, with_dom_mut,
+    with_dom_state_mut,
 };
 use super::super::iframe_realm;
 use super::super::wrapper::{
     DomNodeState, DomWrapperCache, cache_wrapper, get_or_create_document, get_owner_doc,
-    is_iframe_doc, register_iframe_doc, set_owner_doc, try_node_id, wrap_node,
+    has_xml_docs, is_iframe_doc, register_iframe_doc, set_owner_doc, try_node_id, wrap_node,
+    xml_content_type,
 };
-use super::find_first_tag_id;
-use crate::dom::node::{NodeData, QualName};
+use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
+use crate::html_parser::{Allowed, NewScripts, parse_html_into};
 use crate::js_runtime::webidl::builder::{set_private, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -29,7 +30,7 @@ pub(crate) const PRIV_DOC_DEFAULT_VIEW: &str = "__bo_doc_default_view__";
 const MAX_ROOT_WALK: usize = 10_000;
 
 /// Allocate a detached `NodeData::Document` arena node (without mutating `arena.rs`).
-pub(super) fn alloc_detached_document_node(dom: &mut Dom) -> NodeId {
+pub(crate) fn alloc_detached_document_node(dom: &mut Dom) -> NodeId {
     let id = dom.create_document_fragment();
     if let Some(node) = dom.get_mut(id) {
         node.data = NodeData::Document;
@@ -171,6 +172,14 @@ pub(crate) fn node_document_id(scope: &v8::PinScope, id: u32) -> Option<u32> {
     }
 }
 
+/// Whether the document of `id` is an XML document.
+pub(crate) fn in_xml_document(scope: &v8::PinScope, id: u32) -> bool {
+    has_xml_docs(scope)
+        && node_document_id(scope, id)
+            .and_then(|doc_id| xml_content_type(scope, doc_id))
+            .is_some()
+}
+
 /// Resolve `node.ownerDocument` as a wrapped native V8 `Document` object.
 pub(crate) fn resolve_owner_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -194,28 +203,8 @@ pub(crate) fn set_subtree_owner_doc(scope: &mut v8::PinScope, root_id: u32, doc_
         return;
     }
     let ids = with_dom(scope, |dom| {
-        let mut out = Vec::new();
-        let mut stack = vec![NodeId::from_raw(root_id)];
-        while let Some(nid) = stack.pop() {
-            if out.len() >= 200_000 {
-                break;
-            }
-            out.push(nid.to_raw());
-            let Some(node) = dom.get(nid) else {
-                continue;
-            };
-            if let Some(el) = node.as_element()
-                && let Some(sr) = el.shadow_root
-            {
-                stack.push(sr);
-            }
-            let mut child = node.last_child;
-            while let Some(cid) = child {
-                stack.push(cid);
-                child = dom.get(cid).and_then(|c| c.prev_sibling);
-            }
-        }
-        out
+        let nodes = dom.shadow_including(NodeId::from_raw(root_id));
+        nodes.map(|node| node.id.to_raw()).collect::<Vec<_>>()
     })
     .unwrap_or_default();
     for nid in ids {
@@ -223,86 +212,19 @@ pub(crate) fn set_subtree_owner_doc(scope: &mut v8::PinScope, root_id: u32, doc_
     }
 }
 
-/// Returns `true` when an active-document subtree contains a `<script>` or
-/// `<link>` element that needs JS post-insertion loading (`onNodeInserted`).
-pub(crate) fn has_active_loadable_tag(dom: &Dom, id: u32) -> bool {
-    subtree_contains_tag(dom, id, "script") || subtree_contains_tag(dom, id, "link")
-}
-
-/// Preserve `ownerDocument` for a subtree detached from a non-main document and
-/// unregister any nested `<iframe>` elements from that iframe document's
-/// `contentWindow` frame registry.
-pub(crate) fn on_detached_from_doc(
-    scope: &mut v8::PinScope,
-    removed_id: u32,
-    prev_doc: Option<u32>,
-) {
-    if let Some(pd) = prev_doc
-        && pd != NodeId::DOCUMENT.to_raw()
-    {
-        set_subtree_owner_doc(scope, removed_id, pd);
-        iframe_realm::unregister_nested_iframes(scope, pd, removed_id);
-    }
-}
-
-/// Register nested `<iframe>` subtrees attached inside an iframe's native
-/// `HTMLDocument`, keeping nested `outer.contentWindow[0]` / `.length` in sync
-/// without leaking nested frames into the main window's `window[N]`.
-pub(crate) fn notify_iframe_tree_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
-    for &id in inserted_ids {
-        let info = with_dom(scope, |dom| {
-            let doc_id = root_document_id(dom, id)?;
-            if doc_id == NodeId::DOCUMENT.to_raw() {
-                return None;
-            }
-            let has_iframe = subtree_contains_tag(dom, id, "iframe");
-            Some((doc_id, has_iframe))
-        })
-        .flatten();
-        let Some((doc_id, true)) = info else {
-            continue;
-        };
-        if !is_iframe_doc(scope, doc_id) {
-            continue;
-        }
-        if let (Some(doc_obj), Some(node_obj)) = (wrap_node(scope, doc_id), wrap_node(scope, id)) {
-            iframe_realm::register_nested_iframe(scope, doc_obj, node_obj);
-        }
-    }
-}
-
-/// Replace all children of arena document `doc_id` with the parsed HTML
-/// document tree for `html`, guaranteeing `<html><head></head><body>...</body></html>`.
-pub(super) fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {
+/// Parse `html` into the document `doc_id` of a frame, in the place of what it
+/// holds. The frame runs the scripts of its document itself.
+fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {
     let target = NodeId::from_raw(doc_id);
     for old_child in dom.children(target) {
         dom.detach(old_child);
     }
-    let parsed = crate::html_parser::parse_html(html);
-    for child in parsed.children(NodeId::DOCUMENT) {
-        let merged = dom.merge_subtree(&parsed, child);
-        dom.append_child(target, merged);
-    }
-    // Defensive guarantee that documentElement/head/body exist.
-    let html_id = if let Some(h) = child_element_ids(dom, doc_id).first().copied() {
-        NodeId::from_raw(h)
-    } else {
-        let h = dom.create_element(QualName::new("html"), Vec::new());
-        dom.append_child(target, h);
-        h
+    let allowed = Allowed {
+        scripting: true,
+        new_scripts: NewScripts::None,
+        shadow_roots: true,
     };
-    if find_first_tag_id(dom, doc_id, "head").is_none() {
-        let head = dom.create_element(QualName::new("head"), Vec::new());
-        if let Some(first) = dom.get(html_id).and_then(|n| n.first_child) {
-            dom.insert_before(html_id, head, first);
-        } else {
-            dom.append_child(html_id, head);
-        }
-    }
-    if find_first_tag_id(dom, doc_id, "body").is_none() {
-        let body = dom.create_element(QualName::new("body"), Vec::new());
-        dom.append_child(html_id, body);
-    }
+    parse_html_into(dom, target, html, allowed);
 }
 
 /// Create a native `HTMLDocument` in the CURRENT `v8::Context` backed by its
@@ -320,7 +242,7 @@ pub(crate) fn create_iframe_document_in_current_context<'s>(
     })?;
 
     register_iframe_doc(scope, doc_id);
-    let iface = if WebIdlStore::get_template(scope, InterfaceId::HtmlDocument).is_some() {
+    let iface = if WebIdlStore::is_registered(scope, InterfaceId::HtmlDocument) {
         InterfaceId::HtmlDocument
     } else {
         InterfaceId::Document

@@ -8,6 +8,7 @@ use crate::js_runtime::webidl::builder::{
     try_get_opt_f64, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers;
 use deno_core::v8;
 
 const PRIV_WIN_SCHEDULER: &str = "__chromia_win_scheduler__";
@@ -55,19 +56,6 @@ fn empty_array_cb<'s>(
 // ---------------------------------------------------------------------------
 // Scheduler (`globalThis.scheduler`)
 // ---------------------------------------------------------------------------
-
-fn schedule_after_delay(scope: &mut v8::PinScope, task: v8::Local<v8::Function>, delay_ms: f64) {
-    let global = scope.get_current_context().global(scope);
-    if let Some(set_timeout) = get_prop(scope, global, "setTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    {
-        let d = v8::Number::new(scope, delay_ms.max(0.0));
-        v8::tc_scope!(let tc, scope);
-        let _ = set_timeout.call(tc, global.into(), &[task.into(), d.into()]);
-    } else {
-        scope.enqueue_microtask(task);
-    }
-}
 
 fn sched_task_runner_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -132,7 +120,7 @@ fn sched_post_task_exec_cb<'s>(
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
     {
-        schedule_after_delay(scope, task, delay);
+        timers::schedule_timeout(scope, task, delay as i32);
     }
 }
 
@@ -142,7 +130,7 @@ fn sched_yield_exec_cb<'s>(
     _rv: v8::ReturnValue,
 ) {
     if let Ok(resolve) = v8::Local::<v8::Function>::try_from(args.get(0)) {
-        schedule_after_delay(scope, resolve, 0.0);
+        timers::schedule_timeout(scope, resolve, 0);
     }
 }
 

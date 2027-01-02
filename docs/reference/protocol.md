@@ -36,6 +36,10 @@ The control plane is formally specified by machine-validated schemas in this dir
 | **Unified `iframe` Targeting** | `GET /frames` (page & tab), optional `frame?: FrameTarget` across page, tab, `evaluate_json`, `extract`, `locator/*`, and `handle/*` routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
 | **Optional Debug (`--features debug`)** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview` (page & tab) | `debug.diagnostics`, `tab.diagnostics` |
 
+`/navigate` answers when the page is quiet. It waits five seconds for a request and eight for everything ([what counts](../architecture/event-loop.md#when-a-page-is-quiet)), so an application that loads its data for longer than that is only complete with `wait_for_selector`, `wait_for_function` or `wait_for_network_idle_ms`.
+
+`navigate` answers with the address, the title and the verdict of the page, its HTML and its text. Whoever does not need the last two sends `"include_html": false` or `"include_text": false` and gets empty strings. On a long article this saves a fifth of the CPU time.
+
 Security & middleware (`crates/chromia_manager/src/lib.rs`, `auth.rs`): optional Bearer token auth (`--api-token` / `CHROMIA_API_TOKEN`) protecting all `/api/v1/*` and `/ws*` endpoints while keeping `GET /health` public, CORS headers, request tracing, and uniform JSON error envelopes.
 
 ### Optional `--features debug` Embedded Web Inspector (`/ui`)

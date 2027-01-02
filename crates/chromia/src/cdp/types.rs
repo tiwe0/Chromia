@@ -237,6 +237,12 @@ pub struct NodeDesc {
     pub content_document: Option<Box<NodeDesc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow_roots: Option<Vec<NodeDesc>>,
+    /// `open` or `closed`, for a shadow root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_root_type: Option<String>,
+    /// What is in a `<template>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_content: Option<Box<NodeDesc>>,
 }
 
 /// CDP `DOM.BoxModel`.
@@ -615,6 +621,13 @@ pub enum CdpEventOut {
         execution_context_id: i64,
         timestamp: f64,
     },
+    /// `document.open()` has begun a new document in the page.
+    DocumentOpened {
+        url: String,
+    },
+    /// The scripts of that document have run, except for the `async` ones.
+    DocumentParsed,
+    /// The document that `document.close()` has completed is loaded.
     DocumentContentUpdated {
         url: String,
         title: String,
@@ -630,4 +643,7 @@ pub enum CdpEventOut {
     NavigatedWithinDocument {
         url: String,
     },
+    /// The scripts of the page were stopped for good, and the page is closed.
+    /// The next navigation makes a new one.
+    TargetCrashed,
 }

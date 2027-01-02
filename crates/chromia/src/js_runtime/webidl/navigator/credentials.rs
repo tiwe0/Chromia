@@ -12,6 +12,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers;
 use deno_core::v8;
 
 struct CredentialState {
@@ -62,31 +63,15 @@ fn delayed_reject_exec_cb<'s>(
     let delay_val = cfg
         .get_index(scope, 1)
         .unwrap_or_else(|| v8::Integer::new(scope, 120).into());
-    let global = scope.get_current_context().global(scope);
-    let set_timeout = get_prop(scope, global, "setTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok());
-    if let Some(st_fn) = set_timeout {
-        let pair = v8::Array::new(scope, 2);
-        pair.set_index(scope, 0, rej_val);
-        pair.set_index(scope, 1, reason);
-        if let Some(cb) = v8::Function::builder(delayed_reject_fire_cb)
-            .length(0)
-            .data(pair.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            v8::tc_scope!(let tc, scope);
-            if st_fn
-                .call(tc, global.into(), &[cb.into(), delay_val])
-                .is_some()
-            {
-                return;
-            }
-        }
-    }
-    if let Ok(rej_fn) = v8::Local::<v8::Function>::try_from(rej_val) {
-        let undef = v8::undefined(scope);
-        let _ = rej_fn.call(scope, undef.into(), &[reason]);
+    let pair = v8::Array::new_with_elements(scope, &[rej_val, reason]);
+    let reject = v8::Function::builder(delayed_reject_fire_cb)
+        .length(0)
+        .data(pair.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope);
+    let delay_ms = delay_val.int32_value(scope).unwrap_or(0);
+    if let Some(reject) = reject {
+        timers::schedule_timeout(scope, reject, delay_ms);
     }
 }
 

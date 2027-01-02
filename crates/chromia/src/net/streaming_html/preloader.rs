@@ -9,7 +9,7 @@ use crate::net::policy::ResourceType;
 use crate::net::{HttpClient, TimingStats, headers};
 use crate::stealth::StealthProfile;
 use crate::stylesheet_collector::html_preload_scanner::{HtmlPreloadScanner, ScannedResourceKind};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use url::Url;
@@ -343,67 +343,6 @@ impl HtmlChunkSink for LiveHtmlPreloader {
         self.scanner.finish();
         self.flush_dispatches();
     }
-}
-
-/// Collect optional `nonce` attributes for every `<link rel="stylesheet" href>`
-/// in `dom` in document order (skipping `<template>` and `<noscript>` subtrees,
-/// matching `stylesheet_collector::collect_head_resources`), keyed by resolved
-/// HTTP(S) URL so fallback `StyleSrcElem` CSP checks honor nonce-authenticated
-/// stylesheets whenever `LiveHtmlPreloader` did not preload an entry.
-pub(crate) fn collect_stylesheet_nonces(
-    dom: &crate::dom::Dom,
-    doc_url: &str,
-) -> HashMap<String, VecDeque<Option<String>>> {
-    fn walk(
-        dom: &crate::dom::Dom,
-        node_id: crate::dom::NodeId,
-        doc_url: &str,
-        out: &mut HashMap<String, VecDeque<Option<String>>>,
-    ) {
-        for child_id in dom.children(node_id) {
-            let Some(node) = dom.get(child_id) else {
-                continue;
-            };
-            let mut skip_children = false;
-            if let crate::dom::NodeData::Element(elem) = &node.data {
-                if elem.name.local.eq_ignore_ascii_case("template")
-                    || elem.name.local.eq_ignore_ascii_case("noscript")
-                {
-                    skip_children = true;
-                }
-                if elem.name.local.eq_ignore_ascii_case("link")
-                    && let Some(rel) = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local.eq_ignore_ascii_case("rel"))
-                        .map(|a| a.value.as_str())
-                    && rel.to_ascii_lowercase().contains("stylesheet")
-                    && let Some(href) = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local.eq_ignore_ascii_case("href"))
-                        .map(|a| a.value.as_str())
-                    && !href.trim().is_empty()
-                    && let Some(full_url) = crate::script_runner::resolve_http_url(doc_url, href)
-                {
-                    let nonce = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local.eq_ignore_ascii_case("nonce"))
-                        .map(|a| a.value.trim())
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string);
-                    out.entry(full_url).or_default().push_back(nonce);
-                }
-            }
-            if !skip_children {
-                walk(dom, child_id, doc_url, out);
-            }
-        }
-    }
-    let mut out = HashMap::new();
-    walk(dom, crate::dom::NodeId::DOCUMENT, doc_url, &mut out);
-    out
 }
 
 /// Check document CSP for a parser-inserted subresource URL and optional nonce.

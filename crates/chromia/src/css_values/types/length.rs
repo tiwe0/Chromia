@@ -1,3 +1,5 @@
+use crate::css_parser::lowercase;
+
 /// A CSS length value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Length {
@@ -26,7 +28,7 @@ pub enum Length {
 impl Length {
     /// Parse a CSS length dimension unit (case-insensitive) into a [`Length`].
     pub fn from_unit(unit: &str, value: f64) -> Option<Self> {
-        Some(match unit.to_ascii_lowercase().as_str() {
+        Some(match &*lowercase(unit) {
             "px" => Self::Px(value),
             "em" => Self::Em(value),
             "rem" => Self::Rem(value),

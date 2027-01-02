@@ -241,11 +241,7 @@ pub(super) async fn handle_engine_frame_cmd(current: &mut Option<crate::Page>, c
         } => {
             let res = match current.as_mut() {
                 Some(p) => {
-                    let dur = timeout.unwrap_or(if await_promise {
-                        crate::DEFAULT_EVAL_TIMEOUT
-                    } else {
-                        std::time::Duration::ZERO
-                    });
+                    let dur = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
                     p.frame_evaluate(&target, &js, await_promise, dur)
                         .await
                         .map_err(HostError::from)

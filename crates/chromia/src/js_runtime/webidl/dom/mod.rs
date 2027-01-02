@@ -5,9 +5,8 @@
 //! - `Element`, `HTMLElement`, `SVGElement`, `HTMLTemplateElement`, `HTMLIFrameElement`
 //! - `Document`, `HTMLDocument`
 //!
-//! Backed by a unified per-isolate weak [`DomWrapperCache`] (zero `v8::Global`
-//! cycles), direct `DomState` arena operations, and direct Rust
-//! `MutationObserver` dispatch.
+//! Backed by a unified per-isolate [`DomWrapperCache`], direct `DomState` arena
+//! operations, and direct Rust `MutationObserver` dispatch.
 
 pub(crate) mod arena_ops;
 pub(crate) mod attr;
@@ -25,18 +24,25 @@ pub(crate) mod fragment_shadow;
 pub(crate) mod html_element;
 pub(crate) mod html_elements;
 pub(crate) mod iframe_realm;
+pub(crate) mod markup;
 pub(crate) mod mathml_xml;
 pub(crate) mod named_node_map;
+pub(crate) mod names;
 pub(crate) mod node;
 pub(crate) mod node_mutations;
 pub(crate) mod node_queries;
+mod parent_child;
+pub(crate) mod placement;
 pub(crate) mod spa_loader;
 pub(crate) mod style_epoch;
 pub(crate) mod svg_element;
 pub(crate) mod svg_elements;
 pub mod tag_dispatch;
 pub(crate) mod template_iframe;
+mod text_runs;
+mod traversal;
 pub(crate) mod wrapper;
+mod wrapper_life;
 
 pub use wrapper::{
     DomNodeState, DomWrapperCache, PRIV_SHADOW_HOST, PRIV_TEMPLATE_CONTENT, PRIV_WIN_DOCUMENT,
@@ -73,6 +79,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 
     // 5. Document -> HTMLDocument (+ canonical window.document)
     document::install(scope);
+    traversal::install(scope);
 }
 
 /// Install all Wave 8 native DOM interfaces (`272..=424`, all `[Exposed=Window]`
@@ -88,30 +95,6 @@ pub fn install_wave8(scope: &mut v8::PinScope, is_worker: bool) {
     svg_elements::install(scope);
     mathml_xml::install(scope);
     spa_loader::install(scope);
-}
-
-/// Install only the eager core Wave 8 DOM interfaces (`html_elements`,
-/// `custom_elements`, `spa_loader`) when `Forms`, `SvgElements`, and
-/// `MathMlXml` are registered lazily via `webidl::lazy`.
-pub(crate) fn install_wave8_core_only(scope: &mut v8::PinScope) {
-    html_elements::install(scope);
-    custom_elements::install(scope);
-    spa_loader::install(scope);
-}
-
-/// Materialize deferred Wave 8 Forms templates on demand.
-pub(crate) fn install_forms_lazy(scope: &mut v8::PinScope) {
-    forms::install(scope);
-}
-
-/// Materialize deferred Wave 8 SVG element templates on demand.
-pub(crate) fn install_svg_lazy(scope: &mut v8::PinScope) {
-    svg_elements::install(scope);
-}
-
-/// Materialize deferred Wave 8 MathML/XML/DOMParser/XMLSerializer templates on demand.
-pub(crate) fn install_mathml_xml_lazy(scope: &mut v8::PinScope) {
-    mathml_xml::install(scope);
 }
 
 /// Clear transient Wave 8 per-document state on warm reuse (`Page::reset_for_reuse`).

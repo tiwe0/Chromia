@@ -1,6 +1,6 @@
 //! Zero-footprint native V8 CDP `console.*` and `Document.prototype.{open,write,writeln,close}`
-//! hooks emitting `CdpEventOut::ConsoleApiCalled` and `CdpEventOut::DocumentContentUpdated`
-//! (supporting Playwright's `page.setContent(html)` without leaking any main-window properties).
+//! hooks emitting `CdpEventOut::ConsoleApiCalled` and how far a written document is:
+//! `DocumentOpened`, `DocumentParsed` and `DocumentContentUpdated` (supporting Playwright's `page.setContent(html)` without leaking any main-window properties).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,21 +11,16 @@ use crate::cdp::runtime_state::{
 };
 use crate::cdp::types::{CdpEventOut, RemoteObject};
 use crate::dom::NodeId;
+use crate::js_runtime::internal_state::set_document_ready_state;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{
-    mark_layout_dirty, subtree_contains_tag, with_dom, with_dom_mut, with_dom_state_mut,
-};
-use crate::js_runtime::webidl::dom::iframe_realm;
-use crate::js_runtime::webidl::dom::spa_loader;
-use crate::js_runtime::webidl::dom::wrapper::{
-    reset_for_reuse as reset_dom_cache, try_node_id, wrap_node,
-};
-use crate::js_runtime::webidl::events::{dispatch_event_on, mark_event_trusted, new_event};
+use crate::js_runtime::webidl::dom::document::lifecycle::{self, Progress};
+use crate::js_runtime::webidl::dom::document::rewrite::{empty_page, show_draft};
+use crate::js_runtime::webidl::dom::spa_loader::{self, Writes, progress};
+use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
+use crate::js_runtime::webidl::navigation::current_href;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use crate::script_runner;
-use crate::stylesheet_collector;
 
 /// Private slot on `document` tracking whether `document.open()` was called.
 const PRIV_DOC_OPENED: &str = "__chromia_cdp_doc_opened__";
@@ -100,19 +95,22 @@ fn cdp_doc_open_cb<'s>(
     let this = args.this();
     let is_main_doc = try_node_id(scope, this.into()) == Some(NodeId::DOCUMENT.to_raw());
     if is_main_doc {
-        let _ = with_dom_mut(scope, |dom| {
-            let kids = dom.children(NodeId::DOCUMENT);
-            for cid in kids {
-                dom.detach(cid);
-            }
-        });
-        reset_dom_cache(scope);
-        mark_layout_dirty(scope);
+        // A script for which the parser waits writes into what that reads.
+        let writes = spa_loader::writes(scope);
+        if progress::is_parsing(scope) && matches!(writes, Writes::Behind(_)) {
+            rv.set(this.into());
+            return;
+        }
+        spa_loader::set_open(scope, true);
+        empty_page(scope);
+        set_document_ready_state(scope, "loading");
         let yes = v8::Boolean::new(scope, true);
         set_private(scope, this, PRIV_DOC_OPENED, yes.into());
         if let Some(empty) = v8_str(scope, "") {
             set_private(scope, this, PRIV_DOC_WRITE_BUF, empty.into());
         }
+        let url = current_href(scope);
+        emit_cdp_event(scope, CdpEventOut::DocumentOpened { url });
         rv.set(this.into());
         return;
     }
@@ -161,7 +159,7 @@ fn cdp_doc_write_cb<'s>(
         if let Some(s) = v8_str(scope, &buf) {
             set_private(scope, this, PRIV_DOC_WRITE_BUF, s.into());
         }
-        apply_opened_html_to_document(scope, &buf, false);
+        show_draft(scope, &buf);
         return;
     }
 
@@ -173,61 +171,6 @@ fn cdp_doc_write_cb<'s>(
         v8::tc_scope!(let tc, scope);
         let _ = f.call(tc, this.into(), &call_args);
     }
-}
-
-fn apply_opened_html_to_document(scope: &mut v8::PinScope, html: &str, run_scripts: bool) {
-    let parsed_dom = crate::html_parser::parse_html(html);
-    let scripts = if run_scripts {
-        script_runner::find_scripts(&parsed_dom)
-    } else {
-        Vec::new()
-    };
-    let sheet_entries = stylesheet_collector::find_stylesheets(&parsed_dom);
-    let stylesheets = stylesheet_collector::resolve_inline_only(&sheet_entries);
-
-    let new_top_kids: Vec<u32> = with_dom_state_mut(scope, |ds| {
-        let old_kids = ds.dom.children(NodeId::DOCUMENT);
-        for cid in old_kids {
-            ds.dom.detach(cid);
-        }
-        let mut added = Vec::new();
-        for cid in parsed_dom.children(NodeId::DOCUMENT) {
-            let merged = ds.dom.merge_subtree(&parsed_dom, cid);
-            ds.dom.append_child(NodeId::DOCUMENT, merged);
-            added.push(merged.to_raw());
-        }
-        ds.stylesheets = stylesheets;
-        ds.update_cached_rules();
-        ds.layout_engine.mark_dirty();
-        added
-    })
-    .unwrap_or_default();
-
-    reset_dom_cache(scope);
-    for cid in new_top_kids {
-        let has_iframe =
-            with_dom(scope, |dom| subtree_contains_tag(dom, cid, "iframe")).unwrap_or(false);
-        if has_iframe && let Some(obj) = wrap_node(scope, cid) {
-            iframe_realm::register_appended_iframes(scope, obj);
-        }
-    }
-
-    if !run_scripts {
-        return;
-    }
-    for script in scripts {
-        if script.is_nomodule || script.src.is_some() || script.code.is_empty() {
-            continue;
-        }
-        let Some(src) = v8_str(scope, &script.code) else {
-            continue;
-        };
-        v8::tc_scope!(let tc, scope);
-        if let Some(compiled) = v8::Script::compile(tc, src, None) {
-            let _ = compiled.run(tc);
-        }
-    }
-    spa_loader::set_current_script(scope, v8::null(scope).into());
 }
 
 fn cdp_doc_close_cb<'s>(
@@ -245,47 +188,32 @@ fn cdp_doc_close_cb<'s>(
         return;
     }
     let was_opened = get_private(scope, this, PRIV_DOC_OPENED).is_some_and(|v| v.is_true());
-    let final_buf = get_private(scope, this, PRIV_DOC_WRITE_BUF)
-        .filter(|v| v.is_string())
-        .map(|v| v.to_rust_string_lossy(scope))
-        .unwrap_or_default();
     delete_private(scope, this, PRIV_DOC_OPENED);
     delete_private(scope, this, PRIV_DOC_WRITE_BUF);
 
     if was_opened {
-        if !final_buf.is_empty() {
-            apply_opened_html_to_document(scope, &final_buf, true);
-        }
-        let global = scope.get_current_context().global(scope);
-        crate::js_runtime::internal_state::set_document_ready_state(scope, "interactive");
-        for (target, ev_type, bubbles) in [
-            (this, "readystatechange", false),
-            (this, "DOMContentLoaded", true),
-            (global, "DOMContentLoaded", true),
-        ] {
-            if let Some(ev) = new_event(scope, ev_type, bubbles, false) {
-                let _ = mark_event_trusted(scope, ev.into());
-                let _ = dispatch_event_on(scope, target, ev);
-            }
-        }
-        crate::js_runtime::internal_state::set_document_ready_state(scope, "complete");
-        for (target, ev_type, bubbles) in
-            [(this, "readystatechange", false), (global, "load", false)]
-        {
-            if let Some(ev) = new_event(scope, ev_type, bubbles, false) {
-                let _ = mark_event_trusted(scope, ev.into());
-                let _ = dispatch_event_on(scope, target, ev);
+        progress::start(scope, document_goes_on);
+    } else if !progress::is_loading(scope) {
+        emit_cdp_event(scope, CdpEventOut::DocumentParsed);
+        tell_of_new_content(scope, this);
+    }
+}
+
+fn document_goes_on(scope: &mut v8::PinScope, progress: Progress) {
+    lifecycle::tell(scope, progress);
+    match progress {
+        Progress::Parsed => emit_cdp_event(scope, CdpEventOut::DocumentParsed),
+        Progress::Loaded => {
+            if let Some(document) = wrap_node(scope, NodeId::DOCUMENT.to_raw()) {
+                tell_of_new_content(scope, document);
             }
         }
     }
+}
 
-    let global = scope.get_current_context().global(scope);
-    let url = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|loc| get_prop(scope, loc, "href"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_else(|| "about:blank".to_string());
-    let title = get_prop(scope, this, "title")
+fn tell_of_new_content(scope: &mut v8::PinScope, document: v8::Local<v8::Object>) {
+    let url = current_href(scope);
+    let title = get_prop(scope, document, "title")
         .and_then(|v| to_rust_string(scope, v))
         .unwrap_or_default();
 

@@ -1,0 +1,830 @@
+{
+  "nothing: createElement": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new +"
+  ],
+  "nothing: new": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new +"
+  ],
+  "nothing: innerHTML": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>",
+      null
+    ],
+    "new a=1 +"
+  ],
+  "nothing: define": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "nothing: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "nothing: cloneNode": [
+    [
+      "own, defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "nothing: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new a=1 + | - + a=2"
+  ],
+  "inserts itself: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new + end"
+  ],
+  "inserts itself: new": [
+    [
+      "own, defined, in other, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new + end - +"
+  ],
+  "inserts itself: innerHTML": [
+    [
+      null,
+      "own, defined, in other, <c-n a=\"1\"></c-n>"
+    ],
+    "new end a=1 +"
+  ],
+  "inserts itself: define": [
+    [
+      "own, defined, in other, <c-n a=\"1\"></c-n>"
+    ],
+    "new end a=1 +"
+  ],
+  "inserts itself: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in other, <c-n a=\"1\"></c-n>"
+    ],
+    "new end a=1 +"
+  ],
+  "inserts itself: cloneNode": [
+    [
+      null,
+      null
+    ],
+    "new end a=1"
+  ],
+  "inserts itself: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new end a=1 + | - + a=2"
+  ],
+  "inserts itself twice: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new + - +"
+  ],
+  "inserts itself twice: new": [
+    [
+      "own, defined, in host, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new + - + - +"
+  ],
+  "inserts itself twice: innerHTML": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>",
+      null
+    ],
+    "new a=1 +"
+  ],
+  "inserts itself twice: define": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "inserts itself twice: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "inserts itself twice: cloneNode": [
+    [
+      null,
+      null
+    ],
+    "new a=1"
+  ],
+  "inserts itself twice: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new a=1 + | - + a=2"
+  ],
+  "removes itself: createElement": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new +"
+  ],
+  "removes itself: new": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new +"
+  ],
+  "removes itself: innerHTML": [
+    [
+      null,
+      null
+    ],
+    "new a=1 +"
+  ],
+  "removes itself: define": [
+    [
+      "own, defined, nowhere, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "removes itself: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, nowhere, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "removes itself: cloneNode": [
+    [
+      null,
+      null
+    ],
+    "new a=1"
+  ],
+  "removes itself: tried again": [
+    [
+      "gone"
+    ],
+    "new a=1 +"
+  ],
+  "throws: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new"
+  ],
+  "throws: new": [
+    [
+      "Error: no"
+    ],
+    "new"
+  ],
+  "throws: innerHTML": [
+    [
+      "own, not defined, in host, <c-n a=\"1\"></c-n>",
+      null
+    ],
+    "new"
+  ],
+  "throws: define": [
+    [
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "throws: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "throws: cloneNode": [
+    [
+      "own, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "throws: tried again": [
+    [
+      "own, not defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new |"
+  ],
+  "inserts itself and throws: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new +"
+  ],
+  "inserts itself and throws: new": [
+    [
+      "Error: no"
+    ],
+    "new +"
+  ],
+  "inserts itself and throws: innerHTML": [
+    [
+      null,
+      "own, not defined, in other, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "inserts itself and throws: define": [
+    [
+      "own, not defined, in other, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "inserts itself and throws: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in other, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "inserts itself and throws: cloneNode": [
+    [
+      null,
+      null
+    ],
+    "new"
+  ],
+  "inserts itself and throws: tried again": [
+    [
+      "own, not defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new |"
+  ],
+  "returns another element: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new"
+  ],
+  "returns another element: new": [
+    [
+      "HTMLParagraphElement, defined, nowhere, <p></p>",
+      "HTMLParagraphElement, defined, in host, <p></p>"
+    ],
+    "new"
+  ],
+  "returns another element: innerHTML": [
+    [
+      "own, not defined, in host, <c-n a=\"1\"></c-n>",
+      null
+    ],
+    "new"
+  ],
+  "returns another element: define": [
+    [
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "returns another element: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "returns another element: cloneNode": [
+    [
+      "own, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "returns another element: tried again": [
+    [
+      "own, not defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new |"
+  ],
+  "returns an object: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new"
+  ],
+  "returns an object: new": [
+    [
+      "TypeError: e.matches is not a function"
+    ],
+    "new"
+  ],
+  "returns an object: innerHTML": [
+    [
+      "own, not defined, in host, <c-n a=\"1\"></c-n>",
+      null
+    ],
+    "new"
+  ],
+  "returns an object: define": [
+    [
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "returns an object: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "returns an object: cloneNode": [
+    [
+      "own, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, not defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new"
+  ],
+  "returns an object: tried again": [
+    [
+      "own, not defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new |"
+  ],
+  "sets an attribute: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new a=mine"
+  ],
+  "sets an attribute: new": [
+    [
+      "own, defined, nowhere, <c-n a=\"mine\"></c-n>",
+      "own, defined, in host, <c-n a=\"mine\"></c-n>"
+    ],
+    "new a=mine +"
+  ],
+  "sets an attribute: innerHTML": [
+    [
+      "own, defined, in host, <c-n a=\"mine\"></c-n>",
+      null
+    ],
+    "new a=1 +"
+  ],
+  "sets an attribute: define": [
+    [
+      "own, defined, in host, <c-n a=\"mine\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "sets an attribute: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"mine\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "sets an attribute: cloneNode": [
+    [
+      "own, defined, elsewhere, <c-n a=\"mine\"></c-n>",
+      "own, defined, in host, <c-n a=\"mine\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "sets an attribute: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new a=1 + | - + a=2"
+  ],
+  "adds a child: createElement": [
+    [
+      "HTMLUnknownElement, not defined, nowhere, <c-n></c-n>",
+      "HTMLUnknownElement, not defined, in host, <c-n></c-n>"
+    ],
+    "new"
+  ],
+  "adds a child: new": [
+    [
+      "own, defined, nowhere, <c-n>child</c-n>",
+      "own, defined, in host, <c-n>child</c-n>"
+    ],
+    "new +"
+  ],
+  "adds a child: innerHTML": [
+    [
+      "own, defined, in host, <c-n a=\"1\">child</c-n>",
+      null
+    ],
+    "new a=1 +"
+  ],
+  "adds a child: define": [
+    [
+      "own, defined, in host, <c-n a=\"1\">child</c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "adds a child: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\">child</c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "adds a child: cloneNode": [
+    [
+      "own, defined, elsewhere, <c-n a=\"1\">child</c-n>",
+      "own, defined, in host, <c-n a=\"1\">child</c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "adds a child: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\">child</c-n>"
+    ],
+    "new a=1 + | - + a=2"
+  ],
+  "makes one of its kind: createElement": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new new new +"
+  ],
+  "makes one of its kind: new": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new new new +"
+  ],
+  "makes one of its kind: innerHTML": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>",
+      null
+    ],
+    "new a=1 +"
+  ],
+  "makes one of its kind: define": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "makes one of its kind: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "makes one of its kind: cloneNode": [
+    [
+      "own, defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new a=1 +"
+  ],
+  "makes one of its kind: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new a=1 + | - + a=2"
+  ],
+  "parses one of its kind: createElement": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new new new a=2 + a=2 + +"
+  ],
+  "parses one of its kind: new": [
+    [
+      "own, defined, nowhere, <c-n></c-n>",
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new new new a=2 + a=2 + +"
+  ],
+  "parses one of its kind: innerHTML": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>",
+      "own, defined, in other, <c-n a=\"2\"></c-n>"
+    ],
+    "new new new a=2 + a=2 + a=1 +"
+  ],
+  "parses one of its kind: define": [
+    [
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new new new a=2 + a=2 + a=1 +"
+  ],
+  "parses one of its kind: upgrade": [
+    [
+      "HTMLElement, not defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new new new a=2 + a=2 + a=1 +"
+  ],
+  "parses one of its kind: cloneNode": [
+    [
+      "own, defined, elsewhere, <c-n a=\"1\"></c-n>",
+      "own, defined, in host, <c-n a=\"1\"></c-n>"
+    ],
+    "new new new a=2 + a=2 + a=1 +"
+  ],
+  "parses one of its kind: tried again": [
+    [
+      "own, defined, in host, <c-n a=\"2\"></c-n>"
+    ],
+    "new new new a=2 + a=2 + a=1 + | - + a=2"
+  ],
+  "hidden until defined": [
+    [
+      [
+        "none",
+        false,
+        "rgb(255, 0, 0)",
+        1
+      ],
+      [
+        "block",
+        true,
+        "rgb(0, 0, 0)",
+        2
+      ]
+    ],
+    "new +"
+  ],
+  "hidden, and the constructor throws": [
+    [
+      [
+        "none",
+        false,
+        "rgb(255, 0, 0)",
+        1
+      ],
+      [
+        "none",
+        false,
+        "rgb(255, 0, 0)",
+        1
+      ]
+    ],
+    "new"
+  ],
+  "super() twice": [
+    [
+      "own, defined, in host, <c-n></c-n>"
+    ],
+    "new TypeError"
+  ],
+  "new inside before super()": [
+    [
+      "X, not defined, in host, <c-n></c-n>"
+    ],
+    "new"
+  ],
+  "new inside after super()": [
+    [
+      "X, not defined, in host, <c-n></c-n>",
+      null,
+      false
+    ],
+    "new"
+  ],
+  "parent and child": [
+    [
+      "own, defined, in host, <c-n a=\"1\"><c-n a=\"2\"></c-n></c-n>"
+    ],
+    "new false a=1 + new a=2 +"
+  ],
+  "connectedCallback throws": [
+    [
+      "own, defined, in other, <c-n></c-n>"
+    ],
+    "new + - +"
+  ],
+  "attachShadow() of a declared one": [
+    [
+      [
+        true,
+        "open",
+        "",
+        false,
+        "named",
+        false,
+        false
+      ],
+      true,
+      null,
+      [
+        "",
+        "light"
+      ],
+      "NotSupportedError: Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree."
+    ],
+    ""
+  ],
+  "attachShadow() with other options": [
+    [
+      [
+        true,
+        "open",
+        "",
+        false,
+        "named",
+        false,
+        false
+      ]
+    ],
+    ""
+  ],
+  "attachShadow() without the options": [
+    [
+      [
+        true,
+        "open",
+        "",
+        true,
+        "named",
+        true,
+        true
+      ]
+    ],
+    ""
+  ],
+  "attachShadow() with another mode": [
+    [
+      "NotSupportedError: Failed to execute 'attachShadow' on 'Element': The requested mode does not match the existing declarative shadow root's mode",
+      [
+        "<b>declared</b><slot></slot>",
+        "light"
+      ],
+      [
+        true,
+        "open",
+        "",
+        false,
+        "named",
+        false,
+        false
+      ]
+    ],
+    ""
+  ],
+  "attachShadow() of a closed one": [
+    [
+      "NotSupportedError: Failed to execute 'attachShadow' on 'Element': The requested mode does not match the existing declarative shadow root's mode",
+      [
+        false,
+        "closed",
+        "",
+        false,
+        "named",
+        false,
+        false
+      ],
+      null,
+      "NotSupportedError: Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree."
+    ],
+    ""
+  ],
+  "attachShadow() of a copy": [
+    [
+      [
+        "<b>declared</b><slot></slot>",
+        "light"
+      ],
+      [
+        true,
+        "open",
+        "",
+        false,
+        "named",
+        true,
+        false
+      ],
+      [
+        "",
+        "light"
+      ]
+    ],
+    ""
+  ],
+  "attachShadow() of a copy after attachShadow()": [
+    [
+      [
+        "",
+        "light"
+      ],
+      "NotSupportedError: Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.",
+      [
+        "",
+        "light"
+      ]
+    ],
+    ""
+  ],
+  "attachShadow() of a copy of an own one": [
+    [
+      [
+        "own",
+        ""
+      ],
+      "NotSupportedError: Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.",
+      [
+        "own",
+        ""
+      ]
+    ],
+    ""
+  ],
+  "changed before attachShadow()": [
+    [
+      [
+        true,
+        "open",
+        "",
+        false,
+        "named",
+        false,
+        false
+      ]
+    ],
+    ""
+  ],
+  "elements in a declared tree that is emptied": [
+    [
+      [
+        true,
+        "open",
+        "",
+        false,
+        "named",
+        false,
+        false
+      ]
+    ],
+    "new +"
+  ],
+  "constructor, defined before": [
+    [
+      [
+        "<i>own</i>",
+        "light"
+      ],
+      "own, defined, in host, <c-n>light</c-n>"
+    ],
+    "new found <b>declared</b><slot></slot>, got  +"
+  ],
+  "constructor, defined after": [
+    [
+      [
+        "<i>own</i>",
+        "light"
+      ],
+      "own, defined, in host, <c-n>light</c-n>"
+    ],
+    "new found <b>declared</b><slot></slot>, got  +"
+  ],
+  "constructor that keeps the declared one": [
+    [
+      [
+        "<b>declared</b><slot></slot>",
+        "light"
+      ]
+    ],
+    "new keeps +"
+  ],
+  "closed, defined after": [
+    [
+      [
+        null,
+        "light"
+      ]
+    ],
+    "new  +"
+  ]
+}

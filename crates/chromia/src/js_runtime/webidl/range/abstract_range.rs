@@ -170,17 +170,6 @@ pub fn new_range<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v
 // AbstractRange callbacks
 // ============================================================================
 
-fn abstract_range_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'AbstractRange': Illegal constructor",
-    );
-}
-
 fn ar_get_start_container<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -331,7 +320,7 @@ fn static_range_ctor<'s>(
 
 /// Install `AbstractRange` and `StaticRange` into the current Window context.
 pub(super) fn install_abstract_and_static(scope: &mut v8::PinScope) {
-    InterfaceBuilder::new(scope, InterfaceId::AbstractRange, abstract_range_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::AbstractRange)
         .getter("startContainer", ar_get_start_container)
         .getter("startOffset", ar_get_start_offset)
         .getter("endContainer", ar_get_end_container)

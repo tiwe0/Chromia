@@ -17,6 +17,7 @@
 //! - Strictly bounded (`MAX_ENTRIES = 64`, `MAX_ENTRY_BYTES = 4 MiB`,
 //!   `MAX_TOTAL_BYTES = 16 MiB`, `ENTRY_TTL = 30 s`).
 
+use crate::js_runtime::script_cache;
 use crate::net::HttpClient;
 use crate::net::cookies::CookieJar;
 use std::collections::HashMap;
@@ -29,7 +30,7 @@ const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const ENTRY_TTL: Duration = Duration::from_secs(30);
 
-type OwnerWeak = Weak<tokio::sync::Mutex<CookieJar>>;
+type OwnerWeak = Weak<Mutex<CookieJar>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
@@ -373,12 +374,7 @@ pub(crate) fn try_sync_response(
                 code.len() as u64,
             );
             Ok(deno_core::ModuleLoadResponse::Sync(Ok(
-                deno_core::ModuleSource::new(
-                    deno_core::ModuleType::JavaScript,
-                    deno_core::ModuleSourceCode::String(code.into()),
-                    spec,
-                    None,
-                ),
+                script_cache::module_source(code, spec, client),
             )))
         }
         PrefetchLookup::Pending(waiter) => Err(Some(waiter)),
@@ -390,6 +386,7 @@ pub(crate) fn try_sync_response(
 /// a [`deno_core::ModuleSource`], returning `None` if the speculative prefetch
 /// failed or timed out so the caller falls back to a normal network fetch.
 pub(crate) async fn await_pending(
+    client: Option<&HttpClient>,
     waiter: Option<PrefetchWaiter>,
     spec: &deno_core::ModuleSpecifier,
 ) -> Option<deno_core::ModuleSource> {
@@ -401,12 +398,7 @@ pub(crate) async fn await_pending(
         crate::perf_profile::OpKind::EsModuleFetch,
         code.len() as u64,
     );
-    Some(deno_core::ModuleSource::new(
-        deno_core::ModuleType::JavaScript,
-        deno_core::ModuleSourceCode::String(code.into()),
-        spec,
-        None,
-    ))
+    Some(script_cache::module_source(code, spec, client))
 }
 
 #[cfg(test)]

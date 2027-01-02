@@ -5,19 +5,17 @@
 
 use deno_core::v8;
 
-use super::shared::{
-    current_generation, fire_progress_event, fire_simple_event, is_worker_isolate,
-    resolve_url_against_location,
-};
+use super::shared::{fire_progress_event, fire_simple_event, is_worker_isolate};
 use super::xhr::{
     PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, XHR_DONE, XHR_HEADERS_RECEIVED, XHR_LOADING,
-    XHR_OPENED, XHR_UNSENT, XhrState, unref_and_clear_pending_promise,
+    XHR_OPENED, XHR_UNSENT, XhrState,
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 fn is_valid_http_token(s: &str) -> bool {
@@ -297,21 +295,13 @@ pub(super) fn xhr_open<'s>(
     } else {
         true
     };
-    let resolved_url = match resolve_url_against_location(scope, &raw_url) {
-        Ok(u) => u,
-        Err(_) => {
-            if raw_url.contains("://") && url::Url::parse(&raw_url).is_err() {
-                throw_dom_exception(
-                    scope,
-                    &format!(
-                        "Failed to execute 'open' on 'XMLHttpRequest': Invalid URL '{raw_url}'."
-                    ),
-                    "SyntaxError",
-                );
-                return;
-            }
-            raw_url
-        }
+    let Some(resolved_url) = resolve_url(scope, &raw_url).map(String::from) else {
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'open' on 'XMLHttpRequest': Invalid URL",
+            "SyntaxError",
+        );
+        return;
     };
 
     let this = args.this();
@@ -335,17 +325,16 @@ pub(super) fn xhr_open<'s>(
         return;
     }
 
-    let generation = current_generation(scope);
     let fire_rsc = {
         let mut st = rc.borrow_mut();
         let was_opened = st.ready_state == XHR_OPENED;
+        st.give_up();
         st.method = method;
         st.url = resolved_url;
         st.async_flag = async_flag;
         st.send_flag = false;
         st.aborted = false;
         st.send_seq = st.send_seq.wrapping_add(1);
-        st.generation = generation;
         st.req_headers.clear();
         st.resp_headers.clear();
         st.raw_bytes.clear();
@@ -355,7 +344,6 @@ pub(super) fn xhr_open<'s>(
         st.ready_state = XHR_OPENED;
         !was_opened
     };
-    unref_and_clear_pending_promise(scope, this);
     delete_private(scope, this, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, this, PRIV_XHR_CACHED_XML);
     if fire_rsc {
@@ -481,6 +469,7 @@ pub(super) fn xhr_abort<'s>(
     };
     let (fire_abort_sequence, abort_seq) = {
         let mut st = rc.borrow_mut();
+        st.give_up();
         st.aborted = true;
         st.send_seq = st.send_seq.wrapping_add(1);
         let seq = st.send_seq;
@@ -501,7 +490,6 @@ pub(super) fn xhr_abort<'s>(
             (false, seq)
         }
     };
-    unref_and_clear_pending_promise(scope, this);
     delete_private(scope, this, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, this, PRIV_XHR_CACHED_XML);
     if fire_abort_sequence {

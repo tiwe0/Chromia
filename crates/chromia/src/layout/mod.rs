@@ -5,6 +5,9 @@
 
 pub(crate) mod bloom;
 mod budget_tree;
+mod changes;
+mod concerned;
+pub(crate) mod dependencies;
 pub(crate) mod direct_style;
 pub mod engine;
 mod engine_incremental;
@@ -20,6 +23,7 @@ mod selector_buckets;
 pub mod style_map;
 pub mod viewport;
 
+pub use concerned::Gap;
 pub use engine::LayoutEngine;
 pub use layout_unit::LayoutUnit;
 pub use query::DOMRect;

@@ -155,6 +155,18 @@ pub(super) fn wrap_event_state(
     WebIdlStore::wrap(scope, this, id, state);
 }
 
+/// An event that neither bubbles nor can be cancelled.
+pub(super) fn new_event_of<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: InterfaceId,
+    event_type: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let now = current_timestamp(scope);
+    let event_type = event_type.to_string();
+    let state = EventState::new(event_type, false, false, false, now, EventExtra::Base);
+    WebIdlStore::new_instance(scope, id, Rc::new(RefCell::new(state)))
+}
+
 /// Update base `EventState` fields for legacy `init*Event` methods when the
 /// event is not currently dispatching, clearing `target`.
 pub(super) fn reinit_event_base(

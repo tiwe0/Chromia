@@ -18,7 +18,7 @@ use crate::dom_text::{has_hidden_or_display_none, is_skipped_tag};
 use crate::host::HostError;
 use crate::js_runtime::webidl::blob::{new_file, new_file_list};
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
-use crate::js_runtime::webidl::dom::arena_ops::{has_attr, with_dom, with_dom_state};
+use crate::js_runtime::webidl::dom::arena_ops::{has_attr, with_dom, with_dom_state_mut};
 use crate::js_runtime::webidl::dom::element_layout::with_computed_layout_for_node;
 use crate::js_runtime::webidl::dom::forms::validity::is_disabled_or_in_disabled_fieldset;
 use crate::js_runtime::webidl::dom::forms::{input_type_of, set_input_files_native};
@@ -182,7 +182,7 @@ fn build_child_frames(
 
 /// `Page.getFrameTree` (preserves arbitrarily nested iframes).
 pub fn get_frame_tree(page: &mut Page) -> CdpFrameTree {
-    let main_url = page.url().to_string();
+    let main_url = page.url();
     let discovered = page.discover_frames_sync();
     let mut by_parent: HashMap<Option<String>, Vec<CdpFrameInfo>> = HashMap::new();
     for f in discovered {
@@ -376,7 +376,7 @@ pub(crate) fn hit_test_elements_at_point_in_doc<'s>(
     // Ensure layout is up-to-date first (releases mutable OpState borrow before immutable read).
     let _ = with_computed_layout_for_node(scope, doc_raw, |_| ());
 
-    let (raw_hits, order_map, parent_map, doc_el_raw) = with_dom_state(scope, |ds| {
+    let (raw_hits, order_map, parent_map, doc_el_raw) = with_dom_state_mut(scope, |ds| {
         let dom = &ds.dom;
         let eng = &ds.layout_engine;
         let root_nid = NodeId::from_raw(doc_raw);

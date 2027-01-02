@@ -82,8 +82,9 @@ fn rewrite_node_frame_ids(node: &mut NodeDesc, main_frame_id: &str) {
             rewrite_node_frame_ids(child, main_frame_id);
         }
     }
-    if let Some(content_doc) = node.content_document.as_deref_mut() {
-        rewrite_node_frame_ids(content_doc, main_frame_id);
+    let inside = [&mut node.content_document, &mut node.template_content];
+    for root in inside.into_iter().filter_map(|root| root.as_deref_mut()) {
+        rewrite_node_frame_ids(root, main_frame_id);
     }
     if let Some(shadows) = node.shadow_roots.as_mut() {
         for root in shadows {

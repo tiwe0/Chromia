@@ -7,6 +7,7 @@
 use super::capture::ExchangeInput;
 use super::download::is_download_response;
 use super::error::NetError;
+use super::lock::lock;
 use super::policy::{MockPayload, PolicyDecision, ResourceType, infer_resource_type};
 use super::subresource_cache::{
     CachedSubresource, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES, is_cacheable_resource_type,
@@ -53,16 +54,9 @@ pub(crate) struct HookMeta<'a> {
     pub(crate) skip_download_capture: bool,
 }
 
-/// Infer a [`ResourceType`] from explicit hints, `sec-fetch-dest`, `accept`,
-/// and finally URL extension fallback (for raw callers without fetch metadata).
+/// Infer a [`ResourceType`] from `sec-fetch-dest`, `accept`, and finally URL
+/// extension fallback (for raw callers without fetch metadata).
 pub(crate) fn infer_type_from_headers(url: &str, headers: &[(String, String)]) -> ResourceType {
-    if let Some((_, v)) = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("x-chromia-request-type"))
-        && let Some(rt) = ResourceType::from_hint(v)
-    {
-        return rt;
-    }
     if let Some((_, v)) = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("sec-fetch-dest"))
@@ -272,17 +266,14 @@ pub(crate) fn record_mock_capture(
     }
 }
 
-/// Record bandwidth metrics and capture-ring exchange (if matching) for a
-/// completed live network exchange.
-pub(crate) fn record_network_completion(
+/// Count a live network exchange, as far as it has come, in `client`'s meter.
+pub(crate) fn count_exchange(
     client: &HttpClient,
-    meta: HookMeta<'_>,
     method: &str,
     url: &str,
     req_headers: &[(String, String)],
     req_body: Option<&[u8]>,
     resp: &Response,
-    duration_ms: u64,
 ) {
     let tx_hdr: usize = req_headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
     let rx_hdr: usize = resp
@@ -297,7 +288,21 @@ pub(crate) fn record_network_completion(
         (method.len() + url.len() + 16 + tx_hdr + req_body.map_or(0, <[u8]>::len)) as u64,
     );
     meter.record_rx((32 + rx_hdr + rx_ck + resp.body.len()) as u64);
+}
 
+/// Record bandwidth metrics and capture-ring exchange (if matching) for a
+/// completed live network exchange.
+pub(crate) fn record_network_completion(
+    client: &HttpClient,
+    meta: HookMeta<'_>,
+    method: &str,
+    url: &str,
+    req_headers: &[(String, String)],
+    req_body: Option<&[u8]>,
+    resp: &Response,
+    duration_ms: u64,
+) {
+    count_exchange(client, method, url, req_headers, req_body, resp);
     if !meta.skip_capture
         && let Some(interceptor) = client.interceptor()
         && interceptor.has_capture_interest()
@@ -436,13 +441,12 @@ pub(crate) async fn post_bytes_with_exact_headers_direct(
         return early;
     }
 
-    let jar = client.cookies.lock().await;
-    if let Some(cookie_str) = jar.cookies_for(&parsed)
+    let cookies = lock(&client.cookies).cookies_for(&parsed);
+    if let Some(cookies) = cookies
         && !has_header(&hdrs, "cookie")
     {
-        hdrs.push(("cookie".to_string(), cookie_str));
+        hdrs.push(("cookie".to_string(), cookies));
     }
-    drop(jar);
 
     let started = Instant::now();
     let mut tcp_stream = client.connect_tcp(host, port).await?;
@@ -565,9 +569,9 @@ pub(crate) async fn dispatch_network_with_hooks(
         .unwrap_or_else(|| infer_type_from_headers(url, &hdrs));
     let parsed = Url::parse(url)?;
     if !has_header(&hdrs, "cookie") {
-        let jar = client.cookies.lock().await;
-        if let Some(cookie_str) = jar.cookies_for(&parsed) {
-            insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
+        let cookies = lock(&client.cookies).cookies_for(&parsed);
+        if let Some(cookies) = cookies {
+            insert_before_priority(&mut hdrs, "cookie".to_string(), cookies);
         }
     }
     if let Some(b) = body {

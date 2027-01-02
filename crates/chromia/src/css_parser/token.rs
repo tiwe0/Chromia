@@ -2,7 +2,7 @@ use crate::css_parser::source::SourceLocation;
 use std::borrow::Cow;
 
 /// A CSS token with its source location.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Token<'a> {
     pub kind: TokenKind<'a>,
     pub loc: SourceLocation,
@@ -13,7 +13,7 @@ pub struct Token<'a> {
 /// String slices borrow from the original input (zero-copy).
 /// When CSS escapes are present in identifiers/strings, use
 /// `resolve_escapes()` to get the decoded value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TokenKind<'a> {
     /// An identifier: `color`, `--custom-prop`, `webkit`
     Ident(&'a str),
@@ -105,6 +105,15 @@ impl<'a> TokenKind<'a> {
     /// Returns true if this is an ident token.
     pub fn is_ident(&self) -> bool {
         matches!(self, TokenKind::Ident(_))
+    }
+}
+
+/// `text` in lower case. Nearly everything in a style sheet is that already.
+pub(crate) fn lowercase(text: &str) -> Cow<'_, str> {
+    if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

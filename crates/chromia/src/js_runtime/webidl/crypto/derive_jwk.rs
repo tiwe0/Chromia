@@ -18,6 +18,10 @@ use serde_json::{Value, json};
 // PBKDF2 & HKDF
 // ---------------------------------------------------------------------------
 
+/// Some seconds of work, and many times what password managers use. This runs on
+/// the thread of the page, and nothing can end it.
+const MAX_PBKDF2_ROUNDS: usize = 10_000_000;
+
 pub(super) fn pbkdf2_derive_bits(
     password: &[u8],
     salt: &[u8],
@@ -41,14 +45,16 @@ pub(super) fn pbkdf2_derive_bits(
         )));
     }
     let mut out = vec![0u8; bit_len / 8];
-    pbkdf2_hmac(
-        password,
-        salt,
-        iterations as usize,
-        hash.to_boring_md(),
-        &mut out,
-    )
-    .map_err(|e| CryptoErr::op_err(format!("PBKDF2 derive failed: {e}")))?;
+    let iterations = iterations as usize;
+    let digest = hash.to_boring_md();
+    let rounds = iterations.saturating_mul(out.len().div_ceil(digest.size()));
+    if rounds > MAX_PBKDF2_ROUNDS {
+        return Err(CryptoErr::op_err(format!(
+            "PBKDF2 with {iterations} iterations takes too long."
+        )));
+    }
+    pbkdf2_hmac(password, salt, iterations, digest, &mut out)
+        .map_err(|e| CryptoErr::op_err(format!("PBKDF2 derive failed: {e}")))?;
     Ok(out)
 }
 

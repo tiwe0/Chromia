@@ -10,9 +10,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
+use chromia::Page;
 use chromia::host::{
     ClickOptions, CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager, MouseButton,
-    ScrollOptions, TypeOptions, WaitForOptions,
+    PressOptions, ScrollOptions, TypeOptions, WaitForOptions,
 };
 use chromia::stealth::presets::chrome_160_linux;
 
@@ -626,4 +627,46 @@ async fn react_controlled_input_and_link_click_navigated_flag() {
 
     mgr.destroy_instance(id, false).await.unwrap();
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_click_follows_svg_links() {
+    for address in ["href='#there'", "xlink:href='#there'"] {
+        let html = format!(
+            "<!DOCTYPE html><body style='margin:0'>\
+             <svg style='display:block;width:200px;height:100px'><a {address}>\
+             <rect id=target style='display:block;width:100px;height:50px'/></a></svg>"
+        );
+        let mut page = Page::from_html_with_url(&html, "https://example.com/", None)
+            .await
+            .expect("page");
+        let click = ClickOptions {
+            humanize: false,
+            ..ClickOptions::new("#target")
+        };
+        page.click(&click).await.expect("click");
+        assert_eq!(
+            page.evaluate("location.hash").expect("evaluate"),
+            "#there",
+            "<a {address}>"
+        );
+    }
+}
+
+/// Links in drawings are links too, also with the old way to write their address.
+#[tokio::test]
+async fn tab_reaches_links_of_svg() {
+    let html = r##"<a id="html" href="#1">1</a>
+        <svg xmlns:xlink="http://www.w3.org/1999/xlink">
+            <a id="no-link"><text>2</text></a>
+            <a id="old" xlink:href="#3"><text>3</text></a>
+            <a id="new" href="#4"><text>4</text></a>
+        </svg>"##;
+    let mut page = Page::from_html(html, None).await.expect("page");
+    let mut tab = PressOptions::new("Tab");
+    tab.humanize = false;
+    for id in ["html", "old", "new"] {
+        page.press(&tab).await.expect("Tab");
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), id);
+    }
 }

@@ -370,6 +370,7 @@ async fn dynamic_link_stylesheet_loading_events_cascade_and_href_resolution() {
                 lp.addEventListener('load', () => resolve('print-load'));
                 document.head.appendChild(lp);
             }),
+            // A disabled one is not even loaded, so it hears nothing.
             new Promise((resolve) => {
                 const ld = document.createElement('link');
                 ld.rel = 'stylesheet';
@@ -377,6 +378,7 @@ async fn dynamic_link_stylesheet_loading_events_cascade_and_href_resolution() {
                 ld.href = '/ignored.css';
                 ld.addEventListener('load', () => resolve('disabled-load'));
                 document.head.appendChild(ld);
+                setTimeout(() => resolve('disabled-silent'), 200);
             }),
             new Promise((resolve) => {
                 const lr = document.createElement('link');
@@ -470,7 +472,7 @@ async fn dynamic_link_stylesheet_loading_events_cascade_and_href_resolution() {
     assert_eq!(v["dynWidth"], "222px");
     assert_eq!(
         v["gatedOutcomes"],
-        serde_json::json!(["print-load", "disabled-load", "detached-load"])
+        serde_json::json!(["print-load", "disabled-silent", "detached-load"])
     );
     assert_ne!(
         v["ignoredBg"], "rgb(255, 0, 0)",

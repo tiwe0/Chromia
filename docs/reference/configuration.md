@@ -60,11 +60,37 @@ or for benchmark fairness.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `CHROMIA_HEAP_MAX_MB` | `4096` (4 GB) | V8 heap **ceiling** per isolate, in MiB. The right value is a property of your deployment, not of the engine — a 512 MB container and a 64 GB scraping host want very different numbers. Lower it to fail fast instead of getting OOM-killed; raise it for fingerprint-heavy sites that legitimately allocate past 4 GB. |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024` (1 GB) | Initial heap **reservation**, in MiB. Not smaller by default deliberately: at 256 MB, fingerprint-heavy probes that allocate well past that in one pass made V8 compact old space repeatedly before growing the heap. A larger initial reservation trades virtual address space for skipping those early compactions. |
+| `CHROMIA_HEAP_MAX_MB` | `2048` (2 GB) | Limit of the V8 heap of a page, in MiB. The right value is a property of your deployment, not of the engine: a 512 MB container and a 64 GB host want very different numbers. |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | Size of a heap before its first full garbage collection, in MiB. With a low value, V8 collects garbage again and again while a script that allocates hundreds of megabytes is running. |
 
-Both are per-**isolate**, so a `PagePool` of N pages can commit up to N × the
-ceiling. Size accordingly.
+When a page reaches its limit, its scripts are stopped for good and the call
+returns an error. All other pages of the process go on. The server and the MCP
+host then close the page; navigate to go on in the same tab.
+
+On macOS and on Linux x64 with glibc, V8 uses compressed pointers. Heaps take
+about a third less memory, and those of all pages and workers of a process share
+4 GB. One of them is kept free, as V8 cannot refuse an object of up to that size:
+
+| The heaps take together | What happens |
+|---|---|
+| more than 2 GB | Pages collect their garbage as soon as they have answered, and not two seconds later. |
+| more than 2.75 GB | No new page is opened. Start another process to open more. |
+| more than 3 GB | A page that takes more than the average collects all its garbage. If that is not enough, its scripts are stopped. |
+
+If one process needs more, build it without compressed pointers. Then there is no
+such limit, as on all other platforms, and the defaults are twice as high:
+
+```bash
+cargo build --release -p chromia_manager --no-default-features
+```
+
+This switches off the Cargo feature `pointer-compression`, which `chromia`,
+`chromia_manager` and `chromia_mcp` have by default.
+
+V8 can stop scripts but not its own functions. A single call that fills gigabytes,
+such as `JSON.parse` of a huge text, can therefore pass a limit and, if it uses
+up the whole room, end the process. Run untrusted pages with a low
+`CHROMIA_HEAP_MAX_MB`, or few sessions per process.
 
 Unparseable or zero values are ignored with a warning and the default is used —
 a typo should not take down a scrape. An initial larger than the ceiling is
@@ -76,7 +102,7 @@ clamped down to it, because V8 rejects that combination outright.
 |----------|---------|--------|
 | `CHROMIA_NO_SNAPSHOT` / `CHROMIA_USE_SNAPSHOT` | snapshots **on** by default | V8 158 startup snapshots are **enabled by default** (`OnceLock` in-process + atomic on-disk cache). Disable with `CHROMIA_NO_SNAPSHOT=1` (`true`/`yes`) or `CHROMIA_USE_SNAPSHOT=0` (`false`/`no`). |
 | `CHROMIA_NO_SNAPSHOT_CACHE` | unset | Disable the on-disk snapshot cache (forces an in-memory build per process). |
-| `CHROMIA_SNAPSHOT_CACHE` | system temp dir | Override the snapshot cache directory. |
+| `CHROMIA_SNAPSHOT_CACHE` | `chromia-<uid>` in the system temp dir | Override the snapshot cache directory. Whoever can write there can run code in the process. |
 
 > **Note on embedding:** as of `deno_core` 0.408+ (currently `0.415` / V8 158) a V8 isolate must be created
 > inside an entered tokio runtime — deno_core captures
@@ -94,7 +120,7 @@ clamped down to it, because V8 rejects that combination outright.
 | `CHROMIA_DEBUG_NAV` | Verbose navigation logging: `[net] sending request …`, budget/watcher events, challenge-poll + cookie-delta-retry traces, challenge-detect lines. |
 | `CHROMIA_FP_OUTDIR` | Directory to dump captured fingerprint artifacts. |
 | `CHROMIA_DUMP_POST_DIR` | Directory to dump outgoing POST bodies (request payload inspection). |
-| Per-subsystem trace flags: `CHROMIA_COOKIE_TRACE`, `CHROMIA_CHALLENGE_TRACE`, `CHROMIA_SECCPT_TRACE`, `CHROMIA_DEBUG_REDIRECTS`, `CHROMIA_DEBUG_CHILD_REALM`, `CHROMIA_VARIANCE_LOGS` | Emit extra logs for cookies, the interstitial-challenge path, the sec-cpt path, redirects, child realms, and run-to-run variance. Dev/triage use. |
+| Per-subsystem trace flags: `CHROMIA_CHALLENGE_TRACE`, `CHROMIA_SECCPT_TRACE`, `CHROMIA_DEBUG_REDIRECTS`, `CHROMIA_DEBUG_CHILD_REALM`, `CHROMIA_VARIANCE_LOGS` | Emit extra logs for the interstitial-challenge path, the sec-cpt path, redirects, child realms, and run-to-run variance. Dev/triage use. |
 
 ### Timing-profiling flags
 

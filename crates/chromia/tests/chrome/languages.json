@@ -1,0 +1,37 @@
+{
+  ":dir(rtl)": "rtl in-rtl capitals invalid-in-rtl auto-hebrew auto-arabic in-auto auto-nested auto-skips-to-rtl bdi input tel-rtl input-auto-rtl area tel-auto svg svg-text host",
+  ":dir(rtl) in a shadow tree": "in-shadow",
+  ":dir(ltr)": "plain ltr-in-rtl deep invalid empty auto-empty-in-rtl auto-latin auto-numbers auto-skips auto-comment bdi-latin bdi-in-rtl bdi-empty-in-rtl tel input-auto input-auto-empty check-auto svg-dir in-svg lang in-lang no-lang lang-capitals lang-long lang-other lang-space lang-underscore xml-lang svg-lang svg-xml-lang set-by-script",
+  ":dir(ltr) in a shadow tree": "",
+  ":DIR(RTL)": "rtl in-rtl capitals invalid-in-rtl auto-hebrew auto-arabic in-auto auto-nested auto-skips-to-rtl bdi input tel-rtl input-auto-rtl area tel-auto svg svg-text host",
+  ":DIR(RTL) in a shadow tree": "in-shadow",
+  ":lang(en)": "lang in-lang lang-capitals lang-long svg-lang set-by-script",
+  ":lang(en) in a shadow tree": "",
+  ":lang(EN)": "lang in-lang lang-capitals lang-long svg-lang set-by-script",
+  ":lang(EN) in a shadow tree": "",
+  ":lang(en-US)": "lang in-lang",
+  ":lang(en-US) in a shadow tree": "",
+  ":lang(en-us)": "lang in-lang",
+  ":lang(en-us) in a shadow tree": "",
+  ":lang(en-)": "",
+  ":lang(en-) in a shadow tree": "",
+  ":lang(he)": "host",
+  ":lang(he) in a shadow tree": "in-shadow",
+  ":lang(fr)": "svg-xml-lang",
+  ":lang(fr) in a shadow tree": "",
+  ":not(:lang(en))": "plain rtl in-rtl ltr-in-rtl deep invalid empty capitals invalid-in-rtl auto-empty-in-rtl auto-hebrew auto-arabic in-auto auto-latin auto-numbers auto-nested auto-skips auto-skips-to-rtl auto-comment bdi bdi-latin bdi-in-rtl bdi-empty-in-rtl input tel tel-rtl input-auto input-auto-rtl input-auto-empty area tel-auto check-auto svg svg-text svg-dir in-svg host no-lang lang-other lang-space lang-underscore xml-lang svg-xml-lang",
+  ":not(:lang(en)) in a shadow tree": "in-shadow",
+  "[dir=rtl] :dir(ltr)": "ltr-in-rtl deep auto-empty-in-rtl bdi-in-rtl bdi-empty-in-rtl tel input-auto input-auto-empty check-auto in-svg",
+  "[dir=rtl] :dir(ltr) in a shadow tree": "",
+  "a page from right to left": [
+    true,
+    true,
+    false,
+    true
+  ],
+  "a tree outside of the page": [
+    true,
+    true,
+    true
+  ]
+}

@@ -4,18 +4,98 @@
 
 mod tree_sink;
 
-use crate::dom::Dom;
-use html5ever::parse_document;
+use crate::dom::{Dom, NodeId, QualName};
+use html5ever::driver::parse_fragment_for_element;
 use html5ever::tendril::TendrilSink;
+use html5ever::{ParseOpts, parse_document};
 pub use markup5ever;
 use tree_sink::DomTreeSink;
 
-/// Parse an HTML document string into a DOM tree.
+/// What the place of some markup lets it do.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Allowed {
+    /// Whether scripts run in the document. Where they do not, `<noscript>`
+    /// holds elements instead of text.
+    pub scripting: bool,
+    /// Which scripts in this markup run as soon as they are in a page.
+    pub new_scripts: NewScripts,
+    /// Whether `<template shadowrootmode>` makes a shadow root.
+    pub shadow_roots: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum NewScripts {
+    #[default]
+    None,
+    /// Those of HTML, but not those of an `<svg>`, as in a fragment.
+    Html,
+    All,
+}
+
+impl Allowed {
+    fn options(self) -> ParseOpts {
+        let mut options = ParseOpts::default();
+        options.tree_builder.scripting_enabled = self.scripting;
+        options
+    }
+}
+
+/// Parse the HTML document of a page into a DOM tree.
 pub fn parse_html(html: &str) -> Dom {
-    let sink = DomTreeSink::new();
-    parse_document(sink, Default::default())
+    let page = Allowed {
+        scripting: true,
+        new_scripts: NewScripts::All,
+        shadow_roots: true,
+    };
+    let mut dom = Dom::new();
+    parse_html_into(&mut dom, NodeId::DOCUMENT, html, page);
+    dom
+}
+
+/// Parse an HTML document into the empty document node `root`.
+pub(crate) fn parse_html_into(dom: &mut Dom, root: NodeId, html: &str, allowed: Allowed) {
+    let sink = DomTreeSink::new(dom, root, allowed);
+    parse_document(sink, allowed.options())
         .from_utf8()
-        .one(html.as_bytes())
+        .one(html.as_bytes());
+}
+
+/// Parse `html` as the content of the element `context`, which decides what
+/// may be in it: rows in a table, shapes in an `<svg>`. Without one, it is the
+/// content of a `<body>`. Returns the new nodes, which have no parent yet.
+pub(crate) fn parse_fragment(
+    dom: &mut Dom,
+    context: Option<NodeId>,
+    html: &str,
+    allowed: Allowed,
+) -> Vec<NodeId> {
+    // The standard has the nodes below an `<html>` element, which gets lost.
+    let root = dom.create_document_fragment();
+    let body = match context {
+        Some(_) => None,
+        None => Some(dom.create_element(QualName::new("body"), Vec::new())),
+    };
+    let context = context.or(body).unwrap_or(root);
+    let is_form = |id: &NodeId| {
+        let element = dom.get(*id).and_then(|n| n.as_element());
+        element.is_some_and(|el| el.name.is_html() && el.name.local == "form")
+    };
+    let up = |id: &NodeId| dom.get(*id)?.parent;
+    let form = std::iter::successors(Some(context), up).find(is_form);
+    let sink = DomTreeSink::new(dom, root, allowed);
+    parse_fragment_for_element(sink, allowed.options(), context, allowed.scripting, form)
+        .from_utf8()
+        .one(html.as_bytes());
+
+    let html = dom.get(root).and_then(|n| n.first_child);
+    let nodes = html.map(|html| dom.children(html)).unwrap_or_default();
+    for &node in &nodes {
+        dom.detach(node);
+    }
+    for id in html.into_iter().chain(body).chain([root]) {
+        dom.remove(id);
+    }
+    nodes
 }
 
 #[cfg(test)]

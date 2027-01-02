@@ -10,16 +10,16 @@ use super::target::{
     is_listener_active, remove_listener_by_id, resolve_event_target_key, snapshot_listeners,
     try_dom_node_id,
 };
-use super::{EventState, PRIV_EV_CURRENT_TARGET, PRIV_EV_PATH, PRIV_EV_TARGET};
+use super::{EventState, PRIV_EV_CURRENT_TARGET, PRIV_EV_PATH, PRIV_EV_TARGET, mark_event_trusted};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_prop, set_private, throw_dom_exception, throw_type_error,
+    delete_private, get_prop, set_private, throw_dom_exception, throw_type_error, was_ended,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-fn report_listener_exception(scope: &mut v8::PinScope, exc: v8::Local<v8::Value>) {
+pub(crate) fn report_listener_exception(scope: &mut v8::PinScope, exc: v8::Local<v8::Value>) {
     let msg = exc
         .to_string(scope)
         .map(|s| s.to_rust_string_lossy(scope))
@@ -47,6 +47,9 @@ fn fire_listeners_on(
             let res = handler_fn.call(tc, target.into(), &[event_obj.into()]);
             if let Some(t) = t0 {
                 *js_listener_us += t.elapsed().as_micros() as u64;
+            }
+            if was_ended(tc) {
+                return;
             }
             if tc.has_caught() {
                 if let Some(exc) = tc.exception() {
@@ -85,6 +88,9 @@ fn fire_listeners_on(
             if let Some(t) = t0 {
                 *js_listener_us += t.elapsed().as_micros() as u64;
             }
+            if was_ended(tc) {
+                return;
+            }
             if tc.has_caught()
                 && let Some(exc) = tc.exception()
             {
@@ -99,6 +105,9 @@ fn fire_listeners_on(
             if let Some(t) = t0 {
                 *js_listener_us += t.elapsed().as_micros() as u64;
             }
+            if was_ended(tc) {
+                return;
+            }
             if tc.has_caught()
                 && let Some(exc) = tc.exception()
             {
@@ -106,6 +115,17 @@ fn fire_listeners_on(
             }
         }
     }
+}
+
+/// Dispatch an event that the browser itself has made. Returns whether nobody
+/// has canceled it.
+pub(crate) fn fire(
+    scope: &mut v8::PinScope,
+    target: v8::Local<v8::Object>,
+    event: v8::Local<v8::Object>,
+) -> bool {
+    mark_event_trusted(scope, event.into());
+    dispatch_event_on(scope, target, event).unwrap_or(true)
 }
 
 /// Core WHATWG DOM §2.9 dispatch algorithm usable from `dispatchEvent` and

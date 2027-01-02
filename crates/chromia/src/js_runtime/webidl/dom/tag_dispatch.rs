@@ -11,37 +11,7 @@ use crate::js_runtime::webidl::store::InterfaceId;
 /// MathML namespace URI (W3C MathML / WHATWG Infra).
 pub const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
-/// Returns `true` if `tag_lower` is a valid WHATWG potential custom element
-/// name (contains `'-'`, starts with ASCII lowercase, and is not one of the
-/// reserved names in HTML §4.13.3).
-pub fn is_potential_custom_element_name(tag_lower: &str) -> bool {
-    let mut bytes = tag_lower.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() || !tag_lower.contains('-') {
-        return false;
-    }
-    if matches!(
-        tag_lower,
-        "annotation-xml"
-            | "color-profile"
-            | "font-face"
-            | "font-face-src"
-            | "font-face-uri"
-            | "font-face-format"
-            | "font-face-name"
-            | "missing-glyph"
-    ) {
-        return false;
-    }
-    tag_lower.chars().all(|c| {
-        c.is_ascii_lowercase()
-            || c.is_ascii_digit()
-            || matches!(c, '-' | '.' | '_')
-            || c >= '\u{00B7}'
-    })
-}
+pub use crate::dom::is_custom_element_name as is_potential_custom_element_name;
 
 /// Map a lowercase HTML tag name to its exact Chrome 148 [`InterfaceId`].
 pub fn html_tag_to_interface_id(tag_lower: &str) -> InterfaceId {
@@ -129,77 +99,8 @@ pub fn html_tag_to_interface_id(tag_lower: &str) -> InterfaceId {
     }
 }
 
-/// Returns `true` iff `tag_lower` is an unambiguous SVG element local name
-/// (used when `QualName.ns` is `None`; excludes HTML-shared tags like `a`,
-/// `script`, `style`, `title` which require explicit `SVG_NS`).
-pub fn is_svg_tag_complete(tag_lower: &str) -> bool {
-    matches!(
-        tag_lower,
-        "svg"
-            | "path"
-            | "circle"
-            | "rect"
-            | "line"
-            | "polygon"
-            | "polyline"
-            | "ellipse"
-            | "g"
-            | "text"
-            | "tspan"
-            | "textpath"
-            | "defs"
-            | "use"
-            | "symbol"
-            | "lineargradient"
-            | "radialgradient"
-            | "stop"
-            | "clippath"
-            | "mask"
-            | "pattern"
-            | "filter"
-            | "image"
-            | "foreignobject"
-            | "marker"
-            | "desc"
-            | "metadata"
-            | "switch"
-            | "view"
-            | "mpath"
-            | "animate"
-            | "animatemotion"
-            | "animatetransform"
-            | "set"
-            | "feblend"
-            | "fecolormatrix"
-            | "fecomponenttransfer"
-            | "fecomposite"
-            | "feconvolvematrix"
-            | "fediffuselighting"
-            | "fedisplacementmap"
-            | "fedistantlight"
-            | "fedropshadow"
-            | "feflood"
-            | "fefunca"
-            | "fefuncb"
-            | "fefuncg"
-            | "fefuncr"
-            | "fegaussianblur"
-            | "feimage"
-            | "femerge"
-            | "femergenode"
-            | "femorphology"
-            | "feoffset"
-            | "fepointlight"
-            | "fespecularlighting"
-            | "fespotlight"
-            | "fetile"
-            | "feturbulence"
-    )
-}
-
-/// Map an SVG tag name (preserving exact camelCase when created via
-/// `createElementNS`, with lowercase fallback for HTML-parsed inline `<svg>`)
-/// to its exact Chrome 148 [`InterfaceId`].
+/// Map an SVG tag name to its exact Chrome 148 [`InterfaceId`]. The HTML parser
+/// restores the capitals in names such as `clipPath`.
 pub fn svg_tag_to_interface_id(tag: &str) -> InterfaceId {
     match tag {
         "circle" => InterfaceId::SvgCircleElement,
@@ -211,27 +112,27 @@ pub fn svg_tag_to_interface_id(tag: &str) -> InterfaceId {
         "rect" => InterfaceId::SvgRectElement,
         "a" => InterfaceId::SvgAElement,
         "defs" => InterfaceId::SvgDefsElement,
-        "foreignObject" | "foreignobject" => InterfaceId::SvgForeignObjectElement,
+        "foreignObject" => InterfaceId::SvgForeignObjectElement,
         "g" => InterfaceId::SvgGElement,
         "image" => InterfaceId::SvgImageElement,
         "svg" => InterfaceId::SvgSvgElement,
         "switch" => InterfaceId::SvgSwitchElement,
         "symbol" => InterfaceId::SvgSymbolElement,
         "use" => InterfaceId::SvgUseElement,
-        "textPath" | "textpath" => InterfaceId::SvgTextPathElement,
+        "textPath" => InterfaceId::SvgTextPathElement,
         "text" => InterfaceId::SvgTextElement,
         "tspan" => InterfaceId::SvgTSpanElement,
-        "linearGradient" | "lineargradient" => InterfaceId::SvgLinearGradientElement,
-        "radialGradient" | "radialgradient" => InterfaceId::SvgRadialGradientElement,
+        "linearGradient" => InterfaceId::SvgLinearGradientElement,
+        "radialGradient" => InterfaceId::SvgRadialGradientElement,
         "animate" => InterfaceId::SvgAnimateElement,
-        "animateMotion" | "animatemotion" => InterfaceId::SvgAnimateMotionElement,
-        "animateTransform" | "animatetransform" => InterfaceId::SvgAnimateTransformElement,
+        "animateMotion" => InterfaceId::SvgAnimateMotionElement,
+        "animateTransform" => InterfaceId::SvgAnimateTransformElement,
         "set" => InterfaceId::SvgSetElement,
-        "feFuncA" | "fefunca" => InterfaceId::SvgFEFuncAElement,
-        "feFuncB" | "fefuncb" => InterfaceId::SvgFEFuncBElement,
-        "feFuncG" | "fefuncg" => InterfaceId::SvgFEFuncGElement,
-        "feFuncR" | "fefuncr" => InterfaceId::SvgFEFuncRElement,
-        "clipPath" | "clippath" => InterfaceId::SvgClipPathElement,
+        "feFuncA" => InterfaceId::SvgFEFuncAElement,
+        "feFuncB" => InterfaceId::SvgFEFuncBElement,
+        "feFuncG" => InterfaceId::SvgFEFuncGElement,
+        "feFuncR" => InterfaceId::SvgFEFuncRElement,
+        "clipPath" => InterfaceId::SvgClipPathElement,
         "desc" => InterfaceId::SvgDescElement,
         "filter" => InterfaceId::SvgFilterElement,
         "mpath" => InterfaceId::SvgMPathElement,
@@ -244,27 +145,27 @@ pub fn svg_tag_to_interface_id(tag: &str) -> InterfaceId {
         "style" => InterfaceId::SvgStyleElement,
         "title" => InterfaceId::SvgTitleElement,
         "view" => InterfaceId::SvgViewElement,
-        "feBlend" | "feblend" => InterfaceId::SvgFEBlendElement,
-        "feColorMatrix" | "fecolormatrix" => InterfaceId::SvgFEColorMatrixElement,
-        "feComponentTransfer" | "fecomponenttransfer" => InterfaceId::SvgFEComponentTransferElement,
-        "feComposite" | "fecomposite" => InterfaceId::SvgFECompositeElement,
-        "feConvolveMatrix" | "feconvolvematrix" => InterfaceId::SvgFEConvolveMatrixElement,
-        "feDiffuseLighting" | "fediffuselighting" => InterfaceId::SvgFEDiffuseLightingElement,
-        "feDisplacementMap" | "fedisplacementmap" => InterfaceId::SvgFEDisplacementMapElement,
-        "feDistantLight" | "fedistantlight" => InterfaceId::SvgFEDistantLightElement,
-        "feDropShadow" | "fedropshadow" => InterfaceId::SvgFEDropShadowElement,
-        "feFlood" | "feflood" => InterfaceId::SvgFEFloodElement,
-        "feGaussianBlur" | "fegaussianblur" => InterfaceId::SvgFEGaussianBlurElement,
-        "feImage" | "feimage" => InterfaceId::SvgFEImageElement,
-        "feMerge" | "femerge" => InterfaceId::SvgFEMergeElement,
-        "feMergeNode" | "femergenode" => InterfaceId::SvgFEMergeNodeElement,
-        "feMorphology" | "femorphology" => InterfaceId::SvgFEMorphologyElement,
-        "feOffset" | "feoffset" => InterfaceId::SvgFEOffsetElement,
-        "fePointLight" | "fepointlight" => InterfaceId::SvgFEPointLightElement,
-        "feSpecularLighting" | "fespecularlighting" => InterfaceId::SvgFESpecularLightingElement,
-        "feSpotLight" | "fespotlight" => InterfaceId::SvgFESpotLightElement,
-        "feTile" | "fetile" => InterfaceId::SvgFETileElement,
-        "feTurbulence" | "feturbulence" => InterfaceId::SvgFETurbulenceElement,
+        "feBlend" => InterfaceId::SvgFEBlendElement,
+        "feColorMatrix" => InterfaceId::SvgFEColorMatrixElement,
+        "feComponentTransfer" => InterfaceId::SvgFEComponentTransferElement,
+        "feComposite" => InterfaceId::SvgFECompositeElement,
+        "feConvolveMatrix" => InterfaceId::SvgFEConvolveMatrixElement,
+        "feDiffuseLighting" => InterfaceId::SvgFEDiffuseLightingElement,
+        "feDisplacementMap" => InterfaceId::SvgFEDisplacementMapElement,
+        "feDistantLight" => InterfaceId::SvgFEDistantLightElement,
+        "feDropShadow" => InterfaceId::SvgFEDropShadowElement,
+        "feFlood" => InterfaceId::SvgFEFloodElement,
+        "feGaussianBlur" => InterfaceId::SvgFEGaussianBlurElement,
+        "feImage" => InterfaceId::SvgFEImageElement,
+        "feMerge" => InterfaceId::SvgFEMergeElement,
+        "feMergeNode" => InterfaceId::SvgFEMergeNodeElement,
+        "feMorphology" => InterfaceId::SvgFEMorphologyElement,
+        "feOffset" => InterfaceId::SvgFEOffsetElement,
+        "fePointLight" => InterfaceId::SvgFEPointLightElement,
+        "feSpecularLighting" => InterfaceId::SvgFESpecularLightingElement,
+        "feSpotLight" => InterfaceId::SvgFESpotLightElement,
+        "feTile" => InterfaceId::SvgFETileElement,
+        "feTurbulence" => InterfaceId::SvgFETurbulenceElement,
         _ => InterfaceId::SvgElement,
     }
 }
@@ -274,15 +175,7 @@ pub fn element_interface_id(ns: Option<&str>, local: &str) -> InterfaceId {
     match ns {
         Some(SVG_NS) => svg_tag_to_interface_id(local),
         Some(MATHML_NS) => InterfaceId::MathMlElement,
-        Some(HTML_NS) => html_tag_to_interface_id(&local.to_ascii_lowercase()),
-        None => {
-            let lower = local.to_ascii_lowercase();
-            if is_svg_tag_complete(&lower) {
-                svg_tag_to_interface_id(local)
-            } else {
-                html_tag_to_interface_id(&lower)
-            }
-        }
+        Some(HTML_NS) | None => html_tag_to_interface_id(local),
         Some(_) => InterfaceId::Element,
     }
 }

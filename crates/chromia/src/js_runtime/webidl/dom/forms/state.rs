@@ -5,7 +5,8 @@
 //! **GC Safety Invariant**: `FormControlStore` holds ONLY pure-POD Rust data
 //! (`HashMap<u32, ...>`). Zero `v8::Global` handles anywhere.
 
-use crate::dom::{Dom, NodeId};
+use crate::dom::walk::Edge;
+use crate::dom::{Dom, ElementData, NodeId};
 use crate::js_runtime::webidl::collections::new_node_list;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
 use crate::js_runtime::webidl::dom::wrapper::wrap_node;
@@ -39,6 +40,24 @@ impl FormControlStore {
             s.selection.clear();
             s.option_selected.clear();
             s.custom_validity.clear();
+        }
+    }
+}
+
+/// Give copies of form fields the text and the check marks that the user or a
+/// script gave the originals. `fields` holds each one with its copy.
+pub(crate) fn copy_what_was_typed(scope: &mut v8::PinScope, fields: &[(u32, u32)]) {
+    let Some(store) = scope.get_slot_mut::<FormControlStore>() else {
+        return;
+    };
+    for &(field, copy) in fields {
+        if let Some(value) = store.dirty_values.get(&field).cloned() {
+            store.dirty_values.insert(copy, value);
+        }
+        for marks in [&mut store.dirty_checked, &mut store.indeterminate] {
+            if let Some(mark) = marks.get(&field).copied() {
+                marks.insert(copy, mark);
+            }
         }
     }
 }
@@ -91,10 +110,7 @@ pub(crate) fn find_first_element_by_id(dom: &Dom, root: NodeId, target_id: &str)
             break;
         }
         if let Some(el) = dom.get(nid).and_then(|n| n.as_element())
-            && el
-                .attrs
-                .iter()
-                .any(|a| a.name.local == "id" && a.value == target_id)
+            && el.attribute("id") == Some(target_id)
         {
             return Some(nid.to_raw());
         }
@@ -365,9 +381,25 @@ pub(crate) fn set_input_checked(scope: &mut v8::PinScope, id: u32, checked: bool
     }
 }
 
+/// The text of an option, without the code of scripts in it.
 pub(crate) fn option_text_in_dom(dom: &Dom, id: u32) -> String {
-    let raw = dom.text_content(NodeId::from_raw(id));
-    raw.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+    let mut text = String::new();
+    let mut edges = dom.edges(NodeId::from_raw(id));
+    while let Some(edge) = edges.next() {
+        let Edge::Open(node) = edge else {
+            continue;
+        };
+        if node.as_element().is_some_and(ElementData::is_script) {
+            edges.skip_children();
+        }
+        text += node.as_text().unwrap_or_default();
+    }
+    collapse_spaces(&text)
+}
+
+/// `text` without white space at its ends, and with one space for each other.
+pub(crate) fn collapse_spaces(text: &str) -> String {
+    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) fn option_value_in_dom(dom: &Dom, id: u32) -> String {
@@ -429,7 +461,7 @@ pub(crate) fn get_textarea_value(scope: &v8::PinScope, id: u32) -> String {
     {
         return dirty;
     }
-    with_dom(scope, |dom| dom.text_content(NodeId::from_raw(id))).unwrap_or_default()
+    with_dom(scope, |dom| dom.child_text(NodeId::from_raw(id))).unwrap_or_default()
 }
 
 pub(crate) fn select_selected_index(scope: &v8::PinScope, select_id: u32) -> i32 {

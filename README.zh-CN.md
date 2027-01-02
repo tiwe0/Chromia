@@ -80,6 +80,7 @@ flowchart TB
 
 | Feature | 所属 Crate | 默认状态 | 说明 |
 | --- | --- | --- | --- |
+| `pointer-compression` | `chromia`、`chromia_manager`、`chromia_mcp` | 开启 | V8 堆占用减少约三分之一，但同一进程的所有堆共享 4 GB（macOS、Linux x64）。 |
 | `debug` | `chromia`、`chromia_manager` | 关闭 | 启用 `Page::diagnostics`、有界控制台/请求/错误诊断采集、`/diagnostics` 与 `/preview` 接口，以及 `/ui` 嵌入式 Web Inspector。 |
 | `webgl-render` | `chromia` | 关闭 | 链接 `glow` 与系统 `OSMesa` 软件 OpenGL 后端，启用完整 WebGL 像素渲染。 |
 | `blocker` | `chromia` | 关闭 | 通过 Brave 的 `adblock` crate（MPL-2.0）启用可选引擎内广告与追踪器拦截。 |
@@ -87,7 +88,7 @@ flowchart TB
 ## 核心工程能力
 
 ### 渲染管线、V8 运行时与零 JS 原生 WebIDL
-- **V8 158 与启动快照**：基于 `deno_core` 0.415（`v8` 158.1），默认开启启动快照（进程内 `OnceLock` + 跨进程原子磁盘缓存，按可执行文件大小/修改时间与堆限额自动失效；可通过 `CHROMIA_NO_SNAPSHOT=1` 或 `CHROMIA_NO_SNAPSHOT_CACHE=1` 关闭）。
+- **V8 158 与启动快照**：基于 `deno_core` 0.415（`v8` 158.1），默认开启启动快照（进程内 `OnceLock` + 跨进程原子磁盘缓存，按构建与 V8 版本自动失效；可通过 `CHROMIA_NO_SNAPSHOT=1` 或 `CHROMIA_NO_SNAPSHOT_CACHE=1` 关闭）。
 - **零 JS 原生 WebIDL**：全部浏览器 Web API（`DOM`、`CSSOM`、`Events`、`Fetch`、`Streams`、`WebCrypto`、`Canvas 2D`、`WebGL`、`WebGPU`、`AudioContext`、`IndexedDB`、`Storage`、`CacheStorage`、`Workers`、`Observers`、`Range/Selection`、`Intl`）均直接在 Rust/V8 层注册，**`crates/chromia/src` 下不存在任何 `.js` 文件**。
 - **零全局污染内部状态**：页面诊断日志、待执行导航、脚本异常历史、`document.cookie` 写入记录与 CSP 违规事件均存储于 `OpState` 中的纯 Rust `InternalPageState`（`globalThis`/`window` 上无任何非标准属性残留）。
 - **受预算保护的布局树**：自研 CSS 词法/选择器/值/级联模块配合基于 `taffy` 0.12 的 `BudgetedLayoutTree`——为每个节点提供 64 项关联测量缓存以消除深层嵌套 Flex 的指数级回溯，并强制执行 `120,000` 次缓存未命中步数、`120 ms` 时长与 `96` 层递归深度硬上限。

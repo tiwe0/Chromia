@@ -13,7 +13,7 @@ Chromia 本体采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，�
 实现 [CSS Syntax Level 3](https://www.w3.org/TR/css-syntax-3/) 与 [CSS Nesting Level 1](https://www.w3.org/TR/css-nesting-1/)：
 
 1. **零拷贝词法分析器（§4）**：直接从 `&str` 借用并流式产出 `Token<'a>`，并提供 `resolve_escapes` 处理 CSS 转义序列。
-2. **容错语法解析器（§5 + Nesting）**：解析样式表、限定规则（qualified rule）、@ 规则、声明（含 `!important`）、函数与简单块（`{}`、`[]`、`()`）。
+2. **容错语法解析器（§5 + Nesting）**：解析样式表、限定规则（qualified rule）、@ 规则、声明（含 `!important`）、函数与简单块（`{}`、`[]`、`()`）。解析器边读记号边解析；引擎逐条取出规则（`Parser::rules`），由 `layout/sheet_parse.rs` 转成页面间共享的形式，因此大型样式表的语法树不会整棵留在内存里。
 3. **原生 CSS 嵌套**：`QualifiedRule` 与 `Block::DeclarationBlock` 支持属性声明与嵌套规则交错出现（如 `& .child`、隐式选择器嵌套、嵌套 `@media`/`@layer`）。
 
 具体属性值的语义解析在 [`architecture/css/values.md`](values.md)，选择器解析与匹配在 [`architecture/css/selectors.md`](selectors.md)，层叠与 @ 规则求值在 [`architecture/css/cascade.md`](cascade.md)。
@@ -28,6 +28,7 @@ crates/chromia/src/css_parser/
 ├── tokenizer.rs    # 流式 CSS Syntax §4 词法分析器
 ├── ast.rs          # Stylesheet, Rule, QualifiedRule, AtRule, Block, Declaration, ComponentValue
 ├── parser.rs       # CSS Syntax §5 + CSS Nesting 递归下降解析器
+├── plain.rs        # 去掉注释与多余空白的选择器和条件
 └── error.rs        # 带源码位置的非致命 ParseError
 ```
 
@@ -60,7 +61,8 @@ pub enum Rule<'a> {
 }
 
 pub struct QualifiedRule<'a> {
-    pub prelude: Vec<ComponentValue<'a>>,  // 由 css_selectors 解析为选择器
+    pub text: &'a str,                     // 选择器原文
+    pub prelude: Vec<Token<'a>>,           // 选择器的记号，交给 css_selectors
     pub declarations: Vec<Declaration<'a>>,
     pub rules: Vec<Rule<'a>>,              // 嵌套限定规则与嵌套 @ 规则
     pub loc: SourceLocation,
@@ -69,6 +71,7 @@ pub struct QualifiedRule<'a> {
 pub struct AtRule<'a> {
     pub name: &'a str,                     // 不含前导 '@'
     pub prelude: Vec<ComponentValue<'a>>,
+    pub text: &'a str,                     // prelude 原文
     pub block: Option<Block<'a>>,          // 语句型 @ 规则（如 @import、@charset）为 None
     pub loc: SourceLocation,
 }
@@ -82,6 +85,7 @@ pub enum Block<'a> {
 }
 
 pub struct Declaration<'a> {
+    pub text: &'a str,                     // 声明原文，相同的只解析一次
     pub name: &'a str,
     pub value: Vec<ComponentValue<'a>>,
     pub important: bool,
@@ -113,7 +117,9 @@ assert_eq!(inline_decls.len(), 2);
 
 ## 错误恢复与安全性
 
-- **前向兼容错误恢复（§3.2）**：遇到非法声明、未知 @ 规则或不匹配括号时，错误被收集到 `Vec<ParseError>`，不会中断剩余样式表的解析。
+- **前向兼容错误恢复（§3.2）**：遇到非法声明、未知 @ 规则或不匹配括号时，错误被收集到 `Vec<ParseError>`，不会中断剩余样式表的解析。错误的范围按 CSS Syntax 3 界定：声明到下一个 `;` 或所在块的末尾为止，规则到自己的块结束为止。`crates/chromia/tests/chrome/sheet_errors.json` 记录了 Chrome 159 对 134 段带错误的样式表与 `style` 属性保留了什么，引擎除 5 段外全部相同。
+- **嵌套有上限**：括号与块最多嵌套 100 层，更深的部分不经递归直接跳过，任何样式表都无法耗尽栈。
+- **数值有上限**：与 Blink 一致，数字到 ±3.4e38 为止，长度到约 3355 万像素为止。`1e999px` 是一个很长的长度，而不是错误。
 - **零 `unsafe`**：纯安全 Rust 实现；面对恶意或截断 CSS 输入绝不 panic。
 - **源码位置追踪**：每个词法记号、声明、规则与解析错误均附带 `SourceLocation`。
 

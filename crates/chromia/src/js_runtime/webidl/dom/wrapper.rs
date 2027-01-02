@@ -1,14 +1,15 @@
 //! Unified per-isolate [`DomWrapperCache`], `DomNodeState`, canonical
 //! `window.document`, `wrap_node`, O(1) `try_node_id`, and warm-reuse reset.
 //!
-//! **GC Safety Invariant**: `DomWrapperCache` stores ONLY `v8::Weak<v8::Object>`
-//! handles — NEVER `v8::Global`. All strong JS object edges (`document`,
-//! `ShadowRoot.host`, `HTMLTemplateElement.content`, etc.) live in
-//! `v8::Private` slots on V8 objects so V8's GC traces and reclaims cycles
-//! naturally.
+//! **GC Safety Invariant**: `DomWrapperCache` holds the objects of the nodes in
+//! the page, and refers weakly to all others (see [`super::wrapper_life`]). All
+//! strong JS object edges (`document`, `ShadowRoot.host`,
+//! `HTMLTemplateElement.content`, etc.) live in `v8::Private` slots on V8
+//! objects so V8's GC traces and reclaims cycles naturally.
 
 use super::arena_ops::{with_dom, with_dom_mut};
 use super::tag_dispatch::element_interface_id;
+use super::wrapper_life::{self, NodeObject, Trees};
 use crate::dom::NodeId;
 use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{get_private, set_private};
@@ -32,15 +33,16 @@ pub struct DomNodeState {
     pub node_id: u32,
 }
 
-/// Per-isolate weak wrapper cache and transient DOM metadata (ZERO `v8::Global`).
+/// Per-isolate wrapper cache and transient DOM metadata.
 #[derive(Default)]
 pub struct DomWrapperCache {
-    /// Weak map from arena `NodeId` (`u32`) to its live V8 wrapper object.
-    wrappers: HashMap<u32, v8::Weak<v8::Object>>,
+    /// The live V8 wrapper object of each arena `NodeId` (`u32`).
+    pub(super) objects: HashMap<u32, NodeObject>,
+    pub(super) trees: Trees,
+    /// The context of the page.
+    pub(super) realm: Option<v8::Global<v8::Context>>,
     /// Per-element scroll offsets `(scroll_top, scroll_left)`.
     pub scroll_state: HashMap<u32, (f64, f64)>,
-    /// `<template>` element `NodeId` -> inert content `DocumentFragment` `NodeId`.
-    pub template_contents: HashMap<u32, u32>,
     /// Currently focused `document.activeElement` `NodeId`, if explicitly focused.
     pub active_element: Option<u32>,
     /// Script-assigned `document.domain` override.
@@ -53,6 +55,8 @@ pub struct DomWrapperCache {
     pub referrer: Option<String>,
     /// Arena `NodeId`s of native iframe `HTMLDocument`s (distinct from `NodeId::DOCUMENT`).
     pub iframe_docs: HashSet<u32>,
+    /// Content types of the `XMLDocument`s, by arena `NodeId`.
+    pub xml_docs: HashMap<u32, &'static str>,
     /// Detached node `NodeId` -> owning non-main `Document` `NodeId` (for `ownerDocument`).
     pub owner_docs: HashMap<u32, u32>,
 }
@@ -61,7 +65,12 @@ impl DomWrapperCache {
     /// Ensure a [`DomWrapperCache`] exists in the current isolate slot.
     pub fn ensure(scope: &mut v8::PinScope) {
         if scope.get_slot::<Self>().is_none() {
-            scope.set_slot(Self::default());
+            let page = scope.get_current_context();
+            scope.set_slot(Self {
+                realm: Some(v8::Global::new(scope, page)),
+                ..Self::default()
+            });
+            wrapper_life::watch(scope);
         }
     }
 }
@@ -78,12 +87,12 @@ pub fn try_node_id_i32(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Optio
     try_node_id(scope, val).map(|id| id as i32)
 }
 
-/// Insert or update a weak wrapper mapping in [`DomWrapperCache`].
+/// Insert or update a wrapper mapping in [`DomWrapperCache`].
 pub fn cache_wrapper(scope: &mut v8::PinScope, node_id: u32, obj: v8::Local<v8::Object>) {
     DomWrapperCache::ensure(scope);
-    let weak = v8::Weak::new(scope, obj);
+    let object = NodeObject::Held(v8::Global::new(scope, obj));
     if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
-        cache.wrappers.insert(node_id, weak);
+        cache.objects.insert(node_id, object);
     }
 }
 
@@ -94,13 +103,13 @@ pub fn get_cached_wrapper<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let found = scope
         .get_slot::<DomWrapperCache>()
-        .and_then(|c| c.wrappers.get(&node_id))
-        .map(|w| w.to_local(scope));
+        .and_then(|c| c.objects.get(&node_id))
+        .map(|object| object.local(scope));
     match found {
         Some(Some(local)) => Some(local),
         Some(None) => {
             if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
-                c.wrappers.remove(&node_id);
+                c.objects.remove(&node_id);
             }
             None
         }
@@ -125,21 +134,6 @@ pub fn set_scroll(scope: &mut v8::PinScope, node_id: u32, top: f64, left: f64) {
     }
 }
 
-/// Read mapped `<template>` `.content` `DocumentFragment` `NodeId`, if any.
-pub fn get_template_content_id(scope: &v8::PinScope, tpl_id: u32) -> Option<u32> {
-    scope
-        .get_slot::<DomWrapperCache>()
-        .and_then(|c| c.template_contents.get(&tpl_id).copied())
-}
-
-/// Record `<template>` `.content` `DocumentFragment` `NodeId`.
-pub fn set_template_content_id(scope: &mut v8::PinScope, tpl_id: u32, frag_id: u32) {
-    DomWrapperCache::ensure(scope);
-    if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
-        c.template_contents.insert(tpl_id, frag_id);
-    }
-}
-
 /// Register `doc_id` as an iframe `HTMLDocument` in [`DomWrapperCache`].
 pub fn register_iframe_doc(scope: &mut v8::PinScope, doc_id: u32) {
     DomWrapperCache::ensure(scope);
@@ -153,6 +147,34 @@ pub fn is_iframe_doc(scope: &v8::PinScope, doc_id: u32) -> bool {
     scope
         .get_slot::<DomWrapperCache>()
         .is_some_and(|c| c.iframe_docs.contains(&doc_id))
+}
+
+/// Register `doc_id` as an `XMLDocument` with this `contentType`.
+pub fn register_xml_doc(scope: &mut v8::PinScope, doc_id: u32, content_type: &'static str) {
+    DomWrapperCache::ensure(scope);
+    if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
+        c.xml_docs.insert(doc_id, content_type);
+    }
+}
+
+/// Whether there is any `XMLDocument`.
+pub fn has_xml_docs(scope: &v8::PinScope) -> bool {
+    scope
+        .get_slot::<DomWrapperCache>()
+        .is_some_and(|c| !c.xml_docs.is_empty())
+}
+
+/// Whether there are nodes that belong to another document than the page.
+pub fn has_owner_docs(scope: &v8::PinScope) -> bool {
+    scope
+        .get_slot::<DomWrapperCache>()
+        .is_some_and(|c| !c.owner_docs.is_empty())
+}
+
+/// `contentType` of the `XMLDocument` `doc_id`, `None` for other documents.
+pub fn xml_content_type(scope: &v8::PinScope, doc_id: u32) -> Option<&'static str> {
+    let cache = scope.get_slot::<DomWrapperCache>()?;
+    cache.xml_docs.get(&doc_id).copied()
 }
 
 /// Record the owning document `doc_id` for a detached node `node_id`.
@@ -177,31 +199,18 @@ pub fn get_owner_doc(scope: &v8::PinScope, node_id: u32) -> Option<u32> {
         .and_then(|c| c.owner_docs.get(&node_id).copied())
 }
 
-/// Return (or lazily create + adopt parser children into) the inert
-/// `DocumentFragment` `NodeId` backing `<template>.content`.
+/// The `DocumentFragment` that is the content of a `<template>`. The parser
+/// makes it with the element, and this does for one that a script created.
 pub fn get_or_create_template_content_id(scope: &mut v8::PinScope, tpl_id: u32) -> Option<u32> {
-    if let Some(existing) = get_template_content_id(scope, tpl_id) {
-        let valid = with_dom(scope, |dom| {
-            matches!(
-                dom.get(NodeId::from_raw(existing)).map(|n| &n.data),
-                Some(NodeData::DocumentFragment)
-            )
-        })
-        .unwrap_or(false);
-        if valid {
-            return Some(existing);
-        }
-    }
-    let frag_id = with_dom_mut(scope, |dom| {
-        let frag = dom.create_document_fragment();
-        let raw_kids = dom.children(NodeId::from_raw(tpl_id));
-        for kid in raw_kids {
-            dom.append_child(frag, kid);
-        }
-        frag.to_raw()
-    })?;
-    set_template_content_id(scope, tpl_id, frag_id);
-    Some(frag_id)
+    with_dom_mut(scope, |dom| {
+        let template = NodeId::from_raw(tpl_id);
+        let content = dom.template_content(template).unwrap_or_else(|| {
+            let fragment = dom.create_document_fragment();
+            dom.set_template_content(template, fragment);
+            fragment
+        });
+        content.to_raw()
+    })
 }
 
 /// Return (or lazily create and pin in `PRIV_WIN_DOCUMENT`) the canonical
@@ -215,9 +224,9 @@ pub fn get_or_create_document<'s>(
     {
         return Some(obj);
     }
-    let iface = if WebIdlStore::get_template(scope, InterfaceId::HtmlDocument).is_some() {
+    let iface = if WebIdlStore::is_registered(scope, InterfaceId::HtmlDocument) {
         InterfaceId::HtmlDocument
-    } else if WebIdlStore::get_template(scope, InterfaceId::Document).is_some() {
+    } else if WebIdlStore::is_registered(scope, InterfaceId::Document) {
         InterfaceId::Document
     } else {
         InterfaceId::Node
@@ -232,6 +241,14 @@ pub fn get_or_create_document<'s>(
     set_private(scope, global, PRIV_WIN_DOCUMENT, doc.into());
     cache_wrapper(scope, NodeId::DOCUMENT.to_raw(), doc);
     Some(doc)
+}
+
+/// The document of the window that `scope` runs in.
+pub(crate) fn document_of_window(scope: &mut v8::PinScope) -> u32 {
+    let window = scope.get_current_context().global(scope);
+    get_private(scope, window, PRIV_WIN_DOCUMENT)
+        .and_then(|document| try_node_id(scope, document))
+        .unwrap_or(NodeId::DOCUMENT.to_raw())
 }
 
 enum ResolvedNodeKind {
@@ -271,7 +288,7 @@ fn resolve_node_kind(scope: &v8::PinScope, node_id: u32) -> Option<ResolvedNodeK
 /// template has not been registered yet.
 fn pick_registered_iface(scope: &v8::PinScope, mut desired: InterfaceId) -> InterfaceId {
     loop {
-        if WebIdlStore::get_template(scope, desired).is_some() {
+        if WebIdlStore::is_registered(scope, desired) {
             return desired;
         }
         match desired.parent() {
@@ -283,7 +300,7 @@ fn pick_registered_iface(scope: &v8::PinScope, mut desired: InterfaceId) -> Inte
 
 /// Wrap an arena `NodeId` (`u32`) into its canonical native V8 DOM wrapper,
 /// returning the cached live wrapper if still alive (`===` identity preserved)
-/// or allocating and weak-caching a fresh wrapper of the exact WebIDL subtype.
+/// or allocating and caching a fresh wrapper of the exact WebIDL subtype.
 pub fn wrap_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node_id: u32,
@@ -307,6 +324,8 @@ pub fn wrap_node<'s>(
         ResolvedNodeKind::Document => {
             let iface = if is_iframe_doc(scope, node_id) {
                 InterfaceId::HtmlDocument
+            } else if xml_content_type(scope, node_id).is_some() {
+                InterfaceId::XmlDocument
             } else {
                 InterfaceId::Document
             };
@@ -321,7 +340,6 @@ pub fn wrap_node<'s>(
         ResolvedNodeKind::Element(iface) => (iface, None),
     };
 
-    crate::js_runtime::webidl::lazy::ensure_interface_template(scope, desired_iface);
     let iface = pick_registered_iface(scope, desired_iface);
     let obj = WebIdlStore::new_instance(scope, iface, DomNodeState { node_id })?;
     cache_wrapper(scope, node_id, obj);
@@ -340,15 +358,16 @@ pub fn wrap_node<'s>(
 /// `PRIV_WIN_DOCUMENT` instance if present.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
-        cache.wrappers.clear();
+        cache.objects.clear();
+        cache.trees.clear();
         cache.scroll_state.clear();
-        cache.template_contents.clear();
         cache.active_element = None;
         cache.domain_override = None;
         cache.design_mode = None;
         cache.ready_state = None;
         cache.referrer = None;
         cache.iframe_docs.clear();
+        cache.xml_docs.clear();
         cache.owner_docs.clear();
     }
     let global = scope.get_current_context().global(scope);

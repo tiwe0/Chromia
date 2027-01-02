@@ -11,16 +11,19 @@ Chromia 通过 **`deno_core 0.415`**（MIT）内嵌 **V8 `158.1.0`**，并构建
 ```text
 crates/chromia/src/js_runtime/
 ├── mod.rs                # BrowserJsRuntime 包装器，Drop 时调用 dispose_isolate_weak_slots
-├── runtime.rs            # Isolate 创建、堆上限（初始 1 GiB / 上限 4 GiB）、快照恢复
-├── snapshot.rs           # V8 启动快照构建器 + 按可执行文件/堆限制索引的磁盘缓存（默认开启）
+├── runtime.rs            # Isolate 创建、快照恢复
+├── heap.rs               # 堆上限；停止达到上限的页面
+├── script_cache.rs       # 页面之间共享的脚本及其编译结果，会话之间无法借此互相识别
+├── snapshot.rs           # V8 启动快照构建器 + 磁盘缓存（默认开启）
 ├── state.rs              # DomState（DOM arena 句柄、base_url、存储与 IndexedDB 快照）
 ├── internal_state.rs     # 存于 OpState 中的纯 Rust InternalPageState（零 window.* 挂载）
 ├── module_loader.rs      # 基于 net::HttpClient 的 ES 模块加载器
+├── deliveries.rs         # Worker、WebSocket 与事件流的消息，每条都是独立任务
 ├── native_fns.rs         # 子 realm 创建与原生运行时辅助函数
 ├── utils.rs              # 通用 V8 值转换工具
-├── extensions/           # deno_core #[op2] 扩展（17 个按领域拆分的 op 模块）
-│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, sse_ext.rs, websocket_ext.rs
-│   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
+├── extensions/           # deno_core #[op2] 扩展（14 个按领域拆分的 op 模块）
+│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, websocket_ext.rs
+│   ├── perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # 线程隔离 Web Workers 与进程级 BlobRegistry
 └── webidl/               # Zero-JS 原生 WebIDL 引擎（完整浏览器接口面）
@@ -58,13 +61,13 @@ crates/chromia/src/js_runtime/
 
 - 在 V8 `158.1.0` / `deno_core 0.415` 上**默认开启（`true`）**（`should_use_snapshot()`）。
 - 如需关闭，可设置 `CHROMIA_NO_SNAPSHOT=1`（或 `CHROMIA_USE_SNAPSHOT=0`）。
-- 快照默认缓存在系统临时目录（可通过 `CHROMIA_SNAPSHOT_CACHE` 指定目录，或通过 `CHROMIA_NO_SNAPSHOT_CACHE` 禁用落盘），缓存键同时绑定当前可执行文件的大小与修改时间以及生效的 `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` 堆配置，二进制重建或堆配置变化时自动失效重建。
+- 快照默认缓存在系统临时目录下当前用户专属的 `chromia-<uid>` 目录（可通过 `CHROMIA_SNAPSHOT_CACHE` 指定目录，或通过 `CHROMIA_NO_SNAPSHOT_CACHE` 禁用落盘），缓存键绑定当前可执行文件的大小与修改时间、Chromia 与 V8 版本以及 op 表，二进制重建或包升级时自动失效重建。文件损坏时校验和不通过，会重新生成（`js_runtime/snapshot_cache.rs`）。
 
 ### V8 158.1.0 弱引用槽释放规范（`webidl::dispose_isolate_weak_slots`）
 
 在 `v8 158.1.0` 中，`v8::OwnedIsolate::drop` 会先将 `isolate_handle` 置空再析构 annex 槽，导致仍在 Isolate 槽中的 `v8::Weak<T>` 在释放 `WeakData` 时跳过 `v8__Global__Reset`，进而在 V8 最终 GC 阶段触发 UAF/SIGABRT。
 
-为此，`BrowserJsRuntime::drop`（`js_runtime/mod.rs`）与 `WorkerRuntimeGuard::drop`（`extensions/worker_ext.rs`）均会在 Isolate 销毁**之前**调用 `webidl::dispose_isolate_weak_slots(isolate)`，显式移除所有持有 `v8::Weak<v8::Object>` 的槽：
+为此，`BrowserJsRuntime::drop`（`js_runtime/mod.rs`）与 `Worker::drop`（`extensions/worker_thread.rs`）均会在 Isolate 销毁**之前**调用 `webidl::dispose_isolate_weak_slots(isolate)`，显式移除所有持有 `v8::Weak<v8::Object>` 的槽：
 
 - `observers::ObserverRegistry`
 - `dom::wrapper::DomWrapperCache`
@@ -93,9 +96,10 @@ crates/chromia/src/js_runtime/
 
 - 直接将 `InputFilePayload` 注入原生 `HTMLInputElement` 状态，暴露标准 `File` + `FileList` 对象（`name`、`type`、`size`、`lastModified`、`text()`、`arrayBuffer()`）、`C:\fakepath\<name>` 虚拟路径 `.value` 以及可信 `input` + `change` 事件。
 
-### 异步 Promise 求值与执行抢占（`page_eval.rs`、`page_spa.rs`）
+### 异步 Promise 求值与执行抢占（`event_loop/evaluate.rs`、`page_eval.rs`）
 
-- `Page::evaluate_with_options(js, await_promise, timeout)` 原生编译并执行 JS；当 `await_promise` 为 `true` 且返回待定 `v8::Promise` 时，句柄暂存在固定的 `v8::Private` 槽（`chromia::eval_pending_promise`，所有退出路径均清理）中，同时驱动事件循环直至 Promise 落定或达到 `timeout`（默认 `30s`）。
+- `Page::evaluate_with_options(js, await_promise, timeout)` 原生编译并执行 JS，最长运行 `timeout`（默认 `30s`）。当 `await_promise` 为 `true` 且返回 `v8::Promise` 时，Promise 保存在固定的 `v8::Private` 槽（`chromia::eval_pending_promise`，所有退出路径均清理）中，页面继续运行，Promise 一落定就返回其值。
+- 页面、同源 frame 与隔离 frame 中的求值（文本或 JSON）共用同一份代码。
 - 死循环脚本或失控监听器会由 `V8DeadlineWatcher` / `V8ActionGuard` 抢占中止（`isolate.terminate_execution()`，退出或析构时调用 `cancel_terminate_execution()` 恢复干净状态）。
 
 ---
